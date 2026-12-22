@@ -224,7 +224,7 @@ unix('a record that points at a service of another bgrun home never stops that s
   }
   expect((await other.get('pointed'))!.pid).toBe(twin.pid);
   await other.stop('pointed');
-  expect(alive(twin.pid!)).toBe(false);
+  await until('the service to stop', () => !alive(twin.pid!));
 });
 
 unix('a process without a home marker is stopped only with proof that this home started it', async () => {
