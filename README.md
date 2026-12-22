@@ -113,6 +113,8 @@ Features:
 - [Process Dependencies](#process-dependencies)
 - [Log Rotation](#log-rotation)
 - [Guard (Auto-Restart)](#guard-auto-restart)
+- [Start at boot](#start-at-boot)
+- [Remote machines](#remote-machines)
 - [Migrating from PM2](#migrating-from-pm2)
 - [Edge Cases & Behaviors](#edge-cases--behaviors)
 - [Full CLI Reference](#full-cli-reference)
@@ -560,6 +562,13 @@ interface Bgrun {
 
   logs(name: string, options?: LogOptions): Promise<ProcessLogs>
   resources(options?: ResourceSnapshotOptions): Promise<ResourceSnapshotRow[]>
+
+  adopt(options: AdoptOptions): Promise<ManagedProcess>
+  history(name: string, options?: { limit?: number }): Promise<HistoryEntry[]>
+  guardStatus(): Promise<{ running: boolean; pid: number | null }>
+  installBoot(): Promise<BootStatus>
+  bootStatus(): Promise<BootStatus>
+  removeBoot(): Promise<BootStatus>
 }
 ```
 
@@ -578,6 +587,8 @@ await b.list({ group: "project-1" });                            // only that gr
 await b.adopt({ name: "old", pid: 1234, command: "server.ts" }); // register a running process without restarting; throws if the pid is dead or its command line lacks `command`
 await b.stop("api");                                           // ends the whole process tree
 ```
+
+`start`, `ensure` and `restart` also take `guard`, `memoryLimitMb`, `stopTimeoutMs` (default 10 000) and `envFile`. They are kept across restarts.
 
 A start that dies right away throws an error with the exit code and the last stderr lines. Output and error logs are appended and kept across restarts.
 
@@ -649,20 +660,7 @@ bgrun --name worker --directory ./workers --command "node worker.js" --force
 
 1. **No cluster mode** — bgrun manages independent processes. For multi-core, run multiple named instances (`api-1`, `api-2`) behind a load balancer.
 
-2. **No `pm2 startup`** — bgrun doesn't install itself as a system service. Use your OS init system (systemd, launchd, Windows Task Scheduler) to run bgrun at boot:
-
-   ```ini
-   # /etc/systemd/system/bgrun-api.service
-   [Unit]
-   Description=My API via bgrun
-
-   [Service]
-   ExecStart=/usr/local/bin/bgrun --name api --directory /var/www/api --command "bun run server.ts" --force
-   Restart=always
-
-   [Install]
-   WantedBy=multi-user.target
-   ```
+2. **`pm2 startup` is `bgrun boot install`** — one entry per bgrun home brings every guarded service back after a reboot. See [Start at boot](#start-at-boot).
 
 3. **Built-in log rotation** — bgrun automatically rotates logs when they exceed 10MB, keeping the last 5000 lines. Manual rotation is also available via the dashboard API.
 
@@ -705,10 +703,10 @@ curl -X POST http://localhost:3001/api/deps \
 
 bgrun includes automatic log rotation to prevent unbounded log file growth:
 
-- **Size-based rotation**: Files exceeding 10MB are truncated, keeping the last 5000 lines
-- **Automatic checks**: Rotation runs every 60 seconds alongside the dashboard
-- **Rotation header**: Rotated files include a timestamp header for auditability
-- **Manual rotation**: Trigger via the dashboard API
+- **Size-based rotation**: a file above 10 MB keeps its newest lines, at most 5000 lines and 5 MB
+- **Automatic checks**: every 60 seconds by the guard or the dashboard, whichever runs
+- **Rotation header**: rotated files start with a timestamp
+- **Manual rotation**: through the dashboard API
 
 ```bash
 # Check log sizes
@@ -722,19 +720,79 @@ curl -X POST http://localhost:3001/api/logs/rotate
 
 ## Guard (Auto-Restart)
 
-bgrun includes a standalone guard process that monitors and auto-restarts crashed processes:
-
 ```bash
-# Enable guard for a process
-BGR_KEEP_ALIVE=true bgrun --name my-api --command "bun run server.ts" --force
+bgrun --name api --command "bun server.ts" --guard   # start guarded
+bgrun api --guard                                     # guard a service that already runs
+bgrun api --guard-off
+bgrun api --history                                   # starts and restarts with their reason
 ```
 
-The guard checks processes every 30 seconds and restarts any that have stopped. Features:
+One guard process per bgrun home checks all guarded services every 2 seconds.
 
-- **Exponential backoff** — avoids restart storms for processes that keep crashing
-- **Per-process toggle** — enable/disable guard via the dashboard shield icon
-- **Guard sentinel** — dashboard shows a pulsing green dot when the guard is active
-- **Restart counter** — dashboard tracks total guard restarts across all processes
+| Event | What the guard does |
+|---|---|
+| Crash | Restarts it; repeated crashes wait 1 s, 2 s, 4 s … up to 5 minutes. Two stable minutes reset the delay |
+| Memory above `--memory-limit` | Restarts it after three checks in a row and records the measured memory. It is a check every 2 seconds, not a hard cap |
+| `bgrun --stop` | Leaves it stopped, also after a reboot |
+| The guard itself dies | Services keep running; the [boot entry](#start-at-boot) starts the guard again within a minute |
+
+A guarded service gets a clean environment: `PATH`, `HOME`, locale and what you pass with `--env-file`, a TOML config or the SDK's `env`. Other shell variables are not inherited, so a restart by the guard behaves like the first start.
+
+---
+
+## Start at boot
+
+```bash
+bgrun boot install   # one entry for this bgrun home
+bgrun boot status
+bgrun boot remove
+```
+
+| System | Entry |
+|---|---|
+| Linux | one crontab line of the current user |
+| macOS | one launchd agent, active while the user is logged in |
+
+The entry runs every minute and exits at once while the guard runs. After a reboot, or when the guard was killed, it starts the guard, which starts every guarded service that was not stopped on purpose.
+
+Install bgrun permanently first (`bun install -g bgrun`); a temporary `bunx` copy is refused.
+
+### Several users on one server
+
+Each Linux user has their own bgrun home, guard and boot entry, so apps of different users cannot read each other's settings or logs. Root manages them with `--user`:
+
+```bash
+bgrun --user shop --name shop --directory /opt/shop \
+  --command "/usr/local/bin/bun server.ts" \
+  --env-file /var/lib/shop/app.env --memory-limit 500m --stop-timeout 20
+bgrun --user shop boot install
+bgrun --user shop
+```
+
+`--env-file` is a `KEY=VALUE` file that only its user can read (`chmod 600`). bgrun reads it at every start and stores its path, never its values.
+
+bgrun does not sandbox: file access is limited by the user's permissions, not by rules such as systemd's `ProtectSystem` or `PrivateTmp`.
+
+---
+
+## Remote machines
+
+Add `--host` to any command. It runs over your existing SSH key; no port is opened, and the other machine only needs bgrun.
+
+```bash
+bgrun --host root@server --user shop
+bgrun --host root@server --user shop shop --logs --lines 50
+bgrun --host root@server --user shop --restart shop
+bgrun --host root@server --user shop --stop shop
+```
+
+```typescript
+const shop = createBgrun({ host: "root@server", user: "shop" })
+await shop.list()
+await shop.restart("shop")
+```
+
+When `bgrun` is not on the remote `PATH`, set `BGRUN_REMOTE_COMMAND` for the CLI or `command` in the SDK.
 
 ---
 
@@ -748,11 +806,7 @@ bgrun records the process as **Stopped**. The PID and log files are preserved so
 bgrun my-api --logs --log-stderr
 ```
 
-For auto-restart on crash, use the guard script:
-
-```bash
-bun run guard.ts my-api 30  # Check every 30 seconds, restart if dead
-```
+To restart it automatically, use the [guard](#guard-auto-restart).
 
 ### What happens on `bgrun --force` if the port is stuck?
 
@@ -772,7 +826,7 @@ bgrun works on Windows. Process management uses `taskkill` and `wmic` instead of
 
 ### Can I manage processes on a remote server?
 
-Not directly — bgrun manages processes on the local machine. For remote management, run bgrun on the remote server and expose the dashboard behind a reverse proxy (see [Caddy section](#caddy-reverse-proxy)).
+Yes, over SSH. See [Remote machines](#remote-machines).
 
 ---
 
@@ -861,6 +915,15 @@ All state lives in `~/.bgr/`. To reset everything, delete this directory.
 | `--config <path>` | TOML config file for env vars | `.config.toml` |
 | `--force` | Kill existing process and ports before starting | `false` |
 | `--fetch` | Git pull before starting | `false` |
+| `--guard` / `--guard-off` | Turn automatic restart on or off | off |
+| `--env-file <path>` | Private `KEY=VALUE` file, never stored or shown | - |
+| `--memory-limit <size>` | Restart above this size, such as `500m`; turns the guard on | - |
+| `--stop-timeout <s>` | Seconds between the stop signal and a forced kill | `10` |
+| `--group <name>` | Group for `--filter` | - |
+| `--history` | Starts and guard restarts of a service | - |
+| `--user <name>` | Run the command as another Linux user (needs root) | - |
+| `--host <ssh host>` | Run the command on another machine over SSH | - |
+| `boot install\|status\|remove` | Start guarded services at boot | - |
 | `--watch` | Auto-restart on file changes | `false` |
 | `--stdout <path>` | Custom stdout log path | `~/.bgr/<name>-out.txt` |
 | `--stderr <path>` | Custom stderr log path | `~/.bgr/<name>-err.txt` |
@@ -906,7 +969,7 @@ All state lives in `~/.bgr/`. To reset everything, delete this directory.
 
 ## Requirements
 
-- [Bun](https://bun.sh) v1.0.0+
+- [Bun](https://bun.sh) 1.3.10 or newer
 
 ---
 

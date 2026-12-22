@@ -38,8 +38,7 @@
     "dashboard/lib",
     "scripts",
     "README.md",
-    "image.png",
-    "examples/bgr-startup.sh"
+    "image.png"
   ],
   "keywords": [
     "process-manager",

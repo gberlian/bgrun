@@ -9,7 +9,7 @@ import {
 } from "./runtime";
 import {
   getProcessBatchResources,
-  resolvePidWithPorts,
+  getManagedListenerSnapshot,
 } from "../../dist/api.js";
 
 async function processOutput(argv: string[]): Promise<string> {
@@ -28,7 +28,6 @@ async function processOutput(argv: string[]): Promise<string> {
 }
 
 const SUBPROCESS_TIMEOUT_MS = 4_000;
-const RESOLVE_TIMEOUT_MS = 2_000;
 const HISTORY_SAMPLES = 60;
 
 type ResourceSample = { memory: number; cpu: number };
@@ -129,45 +128,6 @@ async function getRunningPids(pids: number[]): Promise<Set<number>> {
   return running;
 }
 
-async function getPortsByPid(pids: number[]): Promise<Map<number, number[]>> {
-  const portsByPid = new Map<number, number[]>();
-  if (pids.length === 0) return portsByPid;
-  const pidSet = new Set(pids);
-
-  if (process.platform === "win32") {
-    const result = await processOutput(["netstat", "-ano"]);
-    for (const line of result.split("\n")) {
-      const match = line.match(
-        /^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$/,
-      );
-      if (!match) continue;
-      addPort(portsByPid, pidSet, Number(match[2]), Number(match[1]));
-    }
-    return portsByPid;
-  }
-
-  const result = await $`ss -tlnp`.nothrow().quiet().text();
-  for (const line of result.split("\n")) {
-    const pidMatch = line.match(/pid=(\d+)/);
-    const portMatch = line.match(/:(\d+)\s+/);
-    if (!pidMatch || !portMatch) continue;
-    addPort(portsByPid, pidSet, Number(pidMatch[1]), Number(portMatch[1]));
-  }
-  return portsByPid;
-}
-
-function addPort(
-  target: Map<number, number[]>,
-  allowedPids: Set<number>,
-  pid: number,
-  port: number,
-): void {
-  if (!allowedPids.has(pid) || !Number.isInteger(port) || port <= 0) return;
-  const ports = target.get(pid) ?? [];
-  if (!ports.includes(port)) ports.push(port);
-  target.set(pid, ports);
-}
-
 function getLatestProcesses(): StoredProcess[] {
   const latest = new Map<string, StoredProcess>();
   for (const proc of getAllProcesses()) {
@@ -257,53 +217,28 @@ export async function fetchProcessSnapshots(): Promise<ProcessSnapshot[]> {
 
   const [runningPids, portsByPid, resourcesByPid] = await Promise.all([
     withTimeout(getRunningPids(pids), new Set<number>()),
-    withTimeout(getPortsByPid(pids), new Map<number, number[]>()),
+    withTimeout(
+      getManagedListenerSnapshot(pids).then((scan) => scan.portsByPid),
+      new Map<number, number[]>(),
+    ),
     withTimeout(
       getProcessBatchResources(pids),
       new Map<number, ResourceSample>(),
     ),
   ]);
 
-  const displayPidByName = new Map<string, number>();
-  await Promise.all(
-    processes.map(async (proc) => {
-      if (!runningPids.has(proc.pid)) return;
-      if ((portsByPid.get(proc.pid)?.length ?? 0) > 0) return;
-
-      const resolved = await withTimeout(
-        resolvePidWithPorts(proc.pid),
-        { pid: proc.pid, ports: [] },
-        RESOLVE_TIMEOUT_MS,
-      );
-      if (resolved.pid === proc.pid || resolved.ports.length === 0) return;
-
-      displayPidByName.set(proc.name, resolved.pid);
-      runningPids.add(resolved.pid);
-      portsByPid.set(resolved.pid, resolved.ports);
-
-      const refreshed = await withTimeout(
-        getProcessBatchResources([resolved.pid]),
-        new Map<number, ResourceSample>(),
-        RESOLVE_TIMEOUT_MS,
-      );
-      const resource = refreshed.get(resolved.pid);
-      if (resource) resourcesByPid.set(resolved.pid, resource);
-    }),
-  );
-
   const now = Date.now();
   const activeNames = new Set(processes.map((proc) => proc.name));
   pruneHistory(activeNames);
 
   return processes.map((proc) => {
-    const pid = displayPidByName.get(proc.name) ?? proc.pid;
-    const running = runningPids.has(proc.pid) || runningPids.has(pid);
+    const pid = proc.pid; // Keep registered wrapper ownership; listeners are attributed to it.
+    const running = runningPids.has(proc.pid);
     const ports = running
-      ? (portsByPid.get(pid) ?? portsByPid.get(proc.pid) ?? [])
+      ? (portsByPid.get(pid) ?? [])
       : [];
     const resource = running
-      ? (resourcesByPid.get(pid) ??
-        resourcesByPid.get(proc.pid) ?? { memory: 0, cpu: 0 })
+      ? (resourcesByPid.get(pid) ?? { memory: 0, cpu: 0 })
       : { memory: 0, cpu: 0 };
     const resourceHistory = updateResourceHistory(
       proc.name,

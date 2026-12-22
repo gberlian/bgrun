@@ -86,8 +86,6 @@ dashboard/
 examples/
 ├── guard.ts           # Single-process guard (auto-restart)
 ├── guard-all.ts       # Multi-process guard (memory limits, restart intervals)
-├── bgr-startup.sh     # Systemd startup script
-├── bgr-startup.service # Systemd service file
 ├── table.ts           # Table rendering demo
 ├── long-worker.js     # Test worker (long-running)
 └── test-worker.js     # Test worker (short-lived)
@@ -218,8 +216,10 @@ npm publish
 | `DB_NAME` | Custom database file name (default: `bgr`) |
 | `BGR_GROUP` | Assign process to a group for `--filter` |
 | `BUN_PORT` | Explicit dashboard port (no fallback) |
-| `BGR_KEEP_ALIVE` | Set `true` on a process for guard scripts to monitor |
-| `BGR_MEMORY_LIMIT` | Memory limit for guard scripts (e.g. `500m`) |
+| `BGR_KEEP_ALIVE` | `true` when the guard restarts this service (`--guard`) |
+| `BGR_MEMORY_LIMIT_MB` | Memory limit in MiB (`--memory-limit`) |
+| `BGR_STOP_TIMEOUT_MS` | Time between stop signal and forced kill (`--stop-timeout`) |
+| `BGR_ENV_FILE` | Path of the private environment file (`--env-file`) |
 | `BGR_RESTART_INTERVAL` | Auto-restart interval in minutes for guard scripts |
 
 ---

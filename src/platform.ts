@@ -1,4 +1,4 @@
-import { endProcessTree } from './process-tree';
+import { endProcessTree, readProcessTable, readServiceMarkers } from './process-tree';
 import { spawnProcess } from "./process-spawn";
 /**
  * Cross-platform utility functions for BGR
@@ -333,8 +333,9 @@ export async function isProcessRunning(
         alive = output === String(pid);
       }
     } else {
-      const result = await $`ps -p ${pid}`.nothrow().text();
-      alive = result.includes(`${pid}`);
+      // A zombie has already exited and only waits for its parent.
+      const state = (await $`ps -o stat= -p ${pid}`.nothrow().quiet().text()).trim();
+      alive = state !== "" && !state.startsWith("Z");
     }
 
     if (!alive) {
@@ -367,7 +368,9 @@ export async function inspectManagedProcess(
   command?: string,
 ): Promise<ManagedProcessInspection> {
   if (!Number.isInteger(pid) || pid <= 0) return "dead";
-  const running = await isProcessRunning(pid, command);
+  const docker = /docker run|docker-compose up|docker compose up/.test(command ?? "");
+  // The start time proves the process. Its command line may change, as in a script that ends with exec.
+  const running = await isProcessRunning(pid, startIdentity && !docker ? undefined : command);
   if (!running) return "dead";
   if (
     command &&
@@ -811,47 +814,78 @@ export function getShellCommand(command: string): string[] {
  * Uses PowerShell with -NoProfile and a hard timeout to prevent hangs.
  */
 export async function findChildPid(parentPid: number): Promise<number> {
-  let currentPid = parentPid;
-  const maxDepth = 2; // cmd.exe → bun.exe is the typical chain
-
-  for (let depth = 0; depth < maxDepth; depth++) {
-    try {
-      let childPids: number[] = [];
-
-      if (isWindows()) {
-        const result = await psExec(
-          `Get-CimInstance Win32_Process -Filter 'ParentProcessId=${currentPid}' | Select-Object -ExpandProperty ProcessId`,
-          3000,
-        );
-        childPids = result
-          .split("\n")
-          .map((line: string) => parseInt(line.trim()))
-          .filter((n: number) => !isNaN(n) && n > 0);
-      } else {
-        const result = await $`ps --no-headers -o pid --ppid ${currentPid}`
-          .nothrow()
-          .text();
-        childPids = result
-          .trim()
-          .split("\n")
-          .map((line: string) => parseInt(line.trim()))
-          .filter((n: number) => !isNaN(n) && n > 0);
+  try {
+    if (!isWindows()) {
+      const table = readProcessTable();
+      let current = parentPid;
+      for (let depth = 0; depth < 32; depth++) {
+        const child = [...table.values()].find((row) => row.ppid === current);
+        if (!child) break;
+        current = child.pid;
       }
-
-      if (childPids.length === 0) break;
-      currentPid = childPids[0];
-    } catch {
-      break;
+      return current;
     }
-  }
 
-  return currentPid;
+    // Prefer the process that listens on a port, then the deepest one.
+    const processes = await getWindowsProcessInfo();
+    const protectedPids = await getOtherRegisteredPids(parentPid);
+    const listeners = (await getListeningPortSnapshot()).portsByPid;
+    const children = new Map<number, number[]>();
+    for (const [pid, info] of processes) {
+      const rows = children.get(info.parentPid) ?? [];
+      rows.push(pid);
+      children.set(info.parentPid, rows);
+    }
+    const seen = new Set<number>();
+    const queue = [{ pid: parentPid, depth: 0 }];
+    let best = { pid: parentPid, depth: 0, listening: false };
+    while (queue.length && seen.size < 4096) {
+      const { pid, depth } = queue.shift()!;
+      if (seen.has(pid) || (pid !== parentPid && protectedPids.has(pid))) continue;
+      seen.add(pid);
+      if (processes.get(pid)?.name === "conhost.exe") continue;
+      const listening = (listeners.get(pid)?.length ?? 0) > 0;
+      if ((listening && !best.listening) || (listening === best.listening && depth > best.depth))
+        best = { pid, depth, listening };
+      if (depth >= 32) continue;
+      for (const child of children.get(pid) ?? []) queue.push({ pid: child, depth: depth + 1 });
+    }
+    return best.pid;
+  } catch {
+    return parentPid;
+  }
+}
+
+/** macOS has no /proc: use ps for the marker and lsof for the working folder. */
+async function findMarkedGroupLeader(
+  processName: string,
+  command?: string,
+  workdir?: string,
+): Promise<number | null> {
+  try {
+    // bgrun starts every service as the leader of its own process group.
+    const leaders = [...readProcessTable().values()]
+      .filter((row) => row.pid === row.pgid && !row.zombie && row.pid !== process.pid)
+      .map((row) => row.pid);
+    const found: number[] = [];
+    for (const [pid, marker] of readServiceMarkers(leaders)) {
+      if (marker !== processName) continue;
+      if (command && !(await isProcessRunning(pid, command))) continue;
+      if (workdir) {
+        const out = Bun.spawnSync(["lsof", "-a", "-p", String(pid), "-d", "cwd", "-Fn"]).stdout.toString();
+        if (!out.split("\n").includes(`n${workdir}`)) continue;
+      }
+      found.push(pid);
+    }
+    return found.length === 1 ? found[0]! : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Find a live bgrun-managed process by the exact BGR_PROCESS_NAME marker.
- * This is intentionally supported on Unix only, where /proc exposes the
- * inherited environment and cwd without heuristic command matching.
+ * Find a live bgrun service that is not registered, by its exact BGR_PROCESS_NAME
+ * marker, command and working folder. Unix only.
  */
 export async function findManagedProcessPid(
   processName: string,
@@ -859,6 +893,12 @@ export async function findManagedProcessPid(
   workdir?: string,
 ): Promise<number | null> {
   if (!processName || isWindows()) return null;
+  let cwd = workdir;
+  try {
+    // The system reports the real folder, also when the service was started through a symlink.
+    if (workdir) cwd = fs.realpathSync(workdir);
+  } catch {}
+  if (process.platform !== "linux") return findMarkedGroupLeader(processName, command, cwd);
 
   try {
     const marker = `BGR_PROCESS_NAME=${processName}\0`;
@@ -874,7 +914,7 @@ export async function findManagedProcessPid(
       try {
         const environ = fs.readFileSync(`/proc/${pid}/environ`, "utf8");
         if (!environ.includes(marker)) continue;
-        if (workdir && fs.readlinkSync(`/proc/${pid}/cwd`) !== workdir)
+        if (cwd && fs.readlinkSync(`/proc/${pid}/cwd`) !== cwd)
           continue;
         if (command && !(await isProcessRunning(pid, command))) continue;
         candidates.push(pid);
@@ -976,7 +1016,8 @@ export async function readFileTail(
   try {
     const content = await Bun.file(filePath).text();
     if (!lines) return content;
-    return content.split(/\r?\n/).slice(-lines).join("\n");
+    // The line break that ends the file is not a line of its own.
+    return content.replace(/\r?\n$/, "").split(/\r?\n/).slice(-lines).join("\n");
   } catch (error) {
     throw new Error(`Error reading file: ${error}`);
   }

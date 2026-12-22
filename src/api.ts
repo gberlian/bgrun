@@ -100,6 +100,8 @@ export {
   getProcessBatchResources,
   getSystemProcessResources,
   getListeningPortsByPid,
+  getListeningPortSnapshot,
+  getManagedListenerSnapshot,
   getProcessMemory,
   reconcileProcessPids,
   resolvePidWithPorts,

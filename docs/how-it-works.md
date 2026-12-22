@@ -1,0 +1,65 @@
+# How bgrun works
+
+```mermaid
+flowchart LR
+  CLI[command line] --> RUN[start, stop, restart]
+  SDK[createBgrun] --> RUN
+  SSH[--host / --user] --> CLI
+  RUN --> DB[(home/bgrun.sqlite)]
+  RUN --> P[service + its logs]
+  BOOT[crontab line or launchd agent] --> G[guard]
+  G --> DB
+  G --> RUN
+```
+
+## The SDK
+
+![[../src/sdk.ts#Bgrun]]
+
+![[../src/sdk.ts#StartOptions]]
+
+![[../src/service-settings.ts#ServiceOptions]]
+
+## What is stored
+
+![[../src/db.ts#ProcessSchema]]
+
+![[../src/db.ts#HistorySchema]]
+
+## Start and restart
+
+![[../src/commands/run.ts#runProcess]]
+
+Private environment file:
+
+![[../src/env-file.ts#readPrivateEnvFile]]
+
+What a guarded service inherits:
+
+![[../src/service-settings.ts#cleanEnvironment]]
+
+## Stop
+
+![[../src/commands/cleanup.ts#stopProcess]]
+
+![[../src/process-tree.ts#endProcessTree]]
+
+## Proving that a PID is the service
+
+![[../src/platform.ts#inspectManagedProcess]]
+
+![[../src/platform.ts#findManagedProcessPid]]
+
+## The guard and the boot entry
+
+![[services/guard.md]]
+
+## Another user, another machine
+
+![[../src/forward.ts#userArgv]]
+
+![[../src/forward.ts#sshArgv]]
+
+![[../src/rpc.ts#createRpcClient]]
+
+![[../src/rpc.ts#serveRpc]]

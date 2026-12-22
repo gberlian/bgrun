@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { createBgrun } from "../src/api";
 import { isBootInstalled, writeBootScript } from "../src/boot";
 import { getGuardStatus, stopGuard } from "../src/guard-service";
+import { updateProcessOwnership } from "../src/db";
 import { rotateLogFile } from "../src/log-rotation";
 import { resolveBgrunRuntime, withBgrunRuntime } from "../src/runtime-context";
 
@@ -222,6 +223,28 @@ unix("children left by a crashed service end before it starts again", async () =
   await until("one new child", () => matching(orphan).length === 1 && matching(orphan)[0] !== before);
   await b.stop("holder");
   expect(matching(orphan)).toEqual([]);
+});
+
+unix("a service whose start was never recorded is found again instead of running twice", async () => {
+  const current = join(root, "current");
+  symlinkSync(root, current);
+  const p = await b.start({ name: "single", command: script("single", IDLE), cwd: current, guard: true });
+  // What a guard killed right after starting the service leaves behind: the old, dead PID.
+  inHome(() => updateProcessOwnership("single", 999_999, "gone"));
+  await runningWithNewPid("single", p.pid!);
+  const after = (await b.get("single"))!;
+  expect(matching(join(root, "single.js"))).toEqual([String(after.pid)]);
+  await b.stop("single");
+});
+
+unix("a start script that ends with exec stays under control", async () => {
+  const wrapper = join(root, "wrapper.sh");
+  writeFileSync(wrapper, "exec sleep 4103\n");
+  const p = await b.start({ name: "wrapped", command: `sh ${wrapper}`, cwd: root });
+  await until("exec", () => matching("sleep 4103").length === 1);
+  expect((await b.get("wrapped"))!.pid).toBe(p.pid);
+  await b.stop("wrapped");
+  expect(matching("sleep 4103")).toEqual([]);
 });
 
 unix("the same SDK works through a separate bgrun process", async () => {

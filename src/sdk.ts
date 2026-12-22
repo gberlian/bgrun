@@ -15,6 +15,7 @@ import { getProcessBirthId } from "./process-identity";
 import { isProcessRunning } from "./platform";
 import { getCurrentProcesses, getProcess, type Process } from "./db";
 import { runProcess } from "./commands/run";
+import { parseManagedCommand, validateManagedArgv } from "./managed-command";
 import { deleteProcess, stopProcess } from "./commands/cleanup";
 import {
   inspectManagedProcessSnapshot,
@@ -239,6 +240,9 @@ class BgrunClient implements Bgrun {
 
   async ensure(options: StartOptions): Promise<ManagedProcess> {
     return this.run(async () => {
+      // Refuse an invalid command before touching a running service.
+      if (options.argv) validateManagedArgv(options.argv);
+      else parseManagedCommand(options.command ?? "");
       const existing = getProcess(options.name);
       if (!existing) return this.start(options);
 
