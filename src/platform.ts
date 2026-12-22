@@ -486,16 +486,21 @@ async function getChildPids(pid: number): Promise<number[]> {
         .map((line) => parseInt(line.trim()))
         .filter((n) => !isNaN(n) && n > 0);
     } else {
-      // On Unix, use ps --ppid
-      const result = await $`ps --no-headers -o pid --ppid ${pid}`
-        .nothrow()
-        .text();
-      return result
-        .trim()
-        .split("\n")
-        .filter((p: string) => p.trim())
-        .map((p: string) => parseInt(p))
-        .filter((n: number) => !isNaN(n));
+      const out = await $`ps -A -o pid= -o ppid=`.nothrow().quiet().text();
+      const kids = new Map<number, number[]>();
+      for (const line of out.split("\n")) {
+        const [c, par] = line.trim().split(/\s+/).map(Number);
+        if (!c || !par) continue;
+        kids.set(par, [...(kids.get(par) ?? []), c]);
+      }
+      const all: number[] = [];
+      const queue = [...(kids.get(pid) ?? [])];
+      while (queue.length) {
+        const c = queue.shift()!;
+        all.push(c);
+        queue.push(...(kids.get(c) ?? []));
+      }
+      return all.reverse();
     }
   } catch {
     return [];

@@ -569,6 +569,18 @@ Low-level database/platform exports remain available for advanced tooling and co
 
 ---
 
+### Groups, adopt and failed starts (4.3.0)
+
+```ts
+const b = createBgrun({ home: "/path/to/home" });
+await b.start({ name: "api", command: "bun", argv: ["bun", "server.ts"], group: "project-1", env: { PORT: "4000" } });
+await b.list({ group: "project-1" });                            // only that group; survives restart
+await b.adopt({ name: "old", pid: 1234, command: "server.ts" }); // register a running process without restarting; throws if the pid is dead or its command line lacks `command`
+await b.stop("api");                                           // ends the whole process tree
+```
+
+A start that dies right away throws an error with the exit code and the last stderr lines. Output and error logs are appended and kept across restarts.
+
 ## Migrating from PM2
 
 If you're coming from PM2, here's a direct mapping of commands:

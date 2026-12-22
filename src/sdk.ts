@@ -1,4 +1,7 @@
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { replaceProcess } from "./db";
+import { getProcessBirthId } from "./process-identity";
+import { isProcessRunning } from "./platform";
 import { getCurrentProcesses, getProcess, type Process } from "./db";
 import { runProcess } from "./commands/run";
 import { deleteProcess, stopProcess } from "./commands/cleanup";
@@ -33,6 +36,8 @@ export interface StartOptions {
   env?: Record<string, string>;
   config?: string;
   fetch?: boolean;
+  /** Ownership group; kept across restarts, filters list({group}). */
+  group?: string;
   logsDir?: string;
   stdout?: string;
   stderr?: string;
@@ -49,6 +54,8 @@ export interface RestartOptions {
   env?: Record<string, string>;
   config?: string;
   fetch?: boolean;
+  /** Ownership group; kept across restarts. */
+  group?: string;
   logsDir?: string;
   stdout?: string;
   stderr?: string;
@@ -57,6 +64,16 @@ export interface RestartOptions {
   parent?: string | null;
   /** Clear an existing parent link and keep the process independent. */
   detached?: boolean;
+}
+
+export interface AdoptOptions {
+  name: string;
+  pid: number;
+  command?: string;
+  cwd?: string;
+  group?: string;
+  stdout?: string;
+  stderr?: string;
 }
 
 export interface ListOptions {
@@ -101,6 +118,8 @@ export interface Bgrun {
   logs(name: string, options?: LogOptions): Promise<ProcessLogs>;
   resources(options?: ResourceSnapshotOptions): Promise<ResourceSnapshotRow[]>;
   hostMemory(): Promise<HostMemorySnapshot>;
+  /** Register an already-running process without restarting it. If command is given it must appear in the process command line. */
+  adopt(options: AdoptOptions): Promise<ManagedProcess>;
 }
 
 export interface BgrunSingleton extends Bgrun {
@@ -116,7 +135,7 @@ function commandOptions(
     name,
     command: options.command,
     directory: options.cwd,
-    env: options.env,
+    env: options.group ? { ...(options.env ?? {}), BGR_GROUP: options.group } : options.env,
     configPath: options.config,
     fetch: options.fetch,
     logsDir: options.logsDir,
@@ -266,6 +285,30 @@ class BgrunClient implements Bgrun {
         readFileTail(proc.stderr_path, lines),
       ]);
       return { stdout, stderr };
+    });
+  }
+
+  async adopt(options: AdoptOptions): Promise<ManagedProcess> {
+    return this.run(async () => {
+      const { pid, name } = options;
+      if (!Number.isInteger(pid) || pid <= 0 || !(await isProcessRunning(pid)))
+        throw new Error(`PID ${pid} is not running`);
+      const line = Bun.spawnSync(["ps", "-o", "command=", "-p", String(pid)]).stdout.toString().trim();
+      if (options.command && !line.includes(options.command))
+        throw new Error(`PID ${pid} is not the expected process (command line: ${line})`);
+      const birth = getProcessBirthId(pid);
+      if (!birth) throw new Error(`Cannot read the start time of PID ${pid}`);
+      const home = this.runtime.home;
+      replaceProcess({
+        name, pid, command: options.command ?? line,
+        workdir: resolve(options.cwd || process.cwd()),
+        env: options.group ? `BGR_GROUP=${options.group}` : "",
+        env_sources: "{}", configPath: "",
+        stdout_path: resolve(options.stdout || join(home, `${name}-out.txt`)),
+        stderr_path: resolve(options.stderr || join(home, `${name}-err.txt`)),
+        start_identity: birth, argv: "",
+      } as any);
+      return this.describe(getProcess(name)!);
     });
   }
 

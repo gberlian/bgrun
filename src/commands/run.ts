@@ -77,7 +77,7 @@ async function waitForStartupHealth(
   } while (true);
 }
 
-function startupFailure(name: string, stdout: string, stderr: string): Error {
+function startupFailure(name: string, stdout: string, stderr: string, exitCode?: number | null): Error {
   const tail = (path: string) => {
     try {
       return readLogTail(path, 20, 64 * 1024).trim();
@@ -86,7 +86,7 @@ function startupFailure(name: string, stdout: string, stderr: string): Error {
     }
   };
   return new Error(
-    `Process "${name}" failed to stay running after launch.\nstdout: ${stdout}\nstderr: ${stderr}\n${tail(stderr)}\n${tail(stdout)}`,
+    `Process "${name}" failed to stay running after launch${exitCode === undefined || exitCode === null ? "" : ` (exit code ${exitCode})`}.\nstdout: ${stdout}\nstderr: ${stderr}\n${tail(stderr)}\n${tail(stdout)}`,
   );
 }
 
@@ -368,7 +368,11 @@ export async function runProcess(
       birth = getProcessBirthId(spawnedPid);
 
       if (!(await waitForStartupHealth(spawnedPid, name, birth, command))) {
-        throw startupFailure(name, stdoutPath, stderrPath);
+        const code = await Promise.race([
+          (child as any).exited as Promise<number>,
+          Bun.sleep(300).then(() => null),
+        ]).catch(() => null);
+        throw startupFailure(name, stdoutPath, stderrPath, code);
       }
 
       await retryDatabaseOperation(() =>
