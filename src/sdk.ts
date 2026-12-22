@@ -2,7 +2,12 @@ import { resolve } from "node:path";
 import { getCurrentProcesses, getProcess, type Process } from "./db";
 import { runProcess } from "./commands/run";
 import { deleteProcess, stopProcess } from "./commands/cleanup";
-import { inspectManagedProcessSnapshot } from "./process-snapshot";
+import {
+  inspectManagedProcessSnapshot,
+  inspectManagedProcessSnapshots,
+  type ManagedProcessSnapshot,
+} from "./process-snapshot";
+import { sampleHostMemory, type HostMemorySnapshot } from "./host-memory";
 import { readFileTail } from "./platform";
 import {
   sampleManagedResources,
@@ -73,6 +78,7 @@ export interface ManagedProcess {
   status: "running" | "stopped";
   pid: number | null;
   ports: number[];
+  portStatus: "ok" | "partial" | "unavailable";
   command: string;
   cwd: string;
   startedAt: string | null;
@@ -94,6 +100,7 @@ export interface Bgrun {
   list(options?: ListOptions): Promise<ManagedProcess[]>;
   logs(name: string, options?: LogOptions): Promise<ProcessLogs>;
   resources(options?: ResourceSnapshotOptions): Promise<ResourceSnapshotRow[]>;
+  hostMemory(): Promise<HostMemorySnapshot>;
 }
 
 export interface BgrunSingleton extends Bgrun {
@@ -124,7 +131,12 @@ function commandOptions(
 
 function definitionMatches(proc: Process, options: StartOptions): boolean {
   const cwd = resolve(options.cwd || process.cwd());
-  return proc.command === options.command && resolve(proc.workdir) === cwd;
+  const sameCommand = options.argv
+    ? proc.argv
+      ? proc.argv === JSON.stringify(options.argv)
+      : false
+    : proc.command === options.command;
+  return sameCommand && resolve(proc.workdir) === cwd;
 }
 
 class BgrunClient implements Bgrun {
@@ -142,15 +154,19 @@ class BgrunClient implements Bgrun {
     return withBgrunRuntime(this.runtime, operation);
   }
 
-  private async describe(proc: Process): Promise<ManagedProcess> {
+  private async describe(
+    proc: Process,
+    supplied?: ManagedProcessSnapshot,
+  ): Promise<ManagedProcess> {
     return this.run(async () => {
-      const snapshot = await inspectManagedProcessSnapshot(proc);
+      const snapshot = supplied ?? (await inspectManagedProcessSnapshot(proc));
       const env = parseEnvString(proc.env || "");
       return {
         name: proc.name,
         status: snapshot.state,
         pid: snapshot.pid,
         ports: snapshot.ports,
+        portStatus: snapshot.portStatus,
         command: proc.command,
         cwd: proc.workdir,
         startedAt: snapshot.state === "running" ? proc.timestamp : null,
@@ -230,8 +246,9 @@ class BgrunClient implements Bgrun {
         if (!options.group) return true;
         return parseEnvString(proc.env || "").BGR_GROUP === options.group;
       });
+      const snapshots = await inspectManagedProcessSnapshots(processes);
       const rows = await Promise.all(
-        processes.map((proc) => this.describe(proc)),
+        processes.map((proc, i) => this.describe(proc, snapshots[i])),
       );
       return options.status
         ? rows.filter((row) => row.status === options.status)
@@ -250,6 +267,10 @@ class BgrunClient implements Bgrun {
       ]);
       return { stdout, stderr };
     });
+  }
+
+  async hostMemory(): Promise<HostMemorySnapshot> {
+    return this.run(() => sampleHostMemory());
   }
 
   async resources(
@@ -307,3 +328,5 @@ export const list: Bgrun["list"] = (...args) => getDefaultBgrun().list(...args);
 export const logs: Bgrun["logs"] = (...args) => getDefaultBgrun().logs(...args);
 export const resources: Bgrun["resources"] = (...args) =>
   getDefaultBgrun().resources(...args);
+export const hostMemory: Bgrun["hostMemory"] = (...args) =>
+  getDefaultBgrun().hostMemory(...args);

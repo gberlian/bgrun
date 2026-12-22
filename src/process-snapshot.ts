@@ -2,69 +2,56 @@ import { clearProcessOwnership, type Process } from "./db";
 import {
   inspectManagedProcess,
   isProcessRunning,
-  resolvePidWithPorts,
+  getManagedListenerSnapshot,
+  type ListenerScan,
 } from "./platform";
 
 export type ManagedProcessSnapshot = {
   name: string;
   state: "running" | "stopped";
+  /** The registered wrapper PID. Never replace it with a listener's PID. */
   pid: number | null;
   ports: number[];
+  portStatus: ListenerScan["status"];
   startedAt: string;
 };
 
-export async function inspectManagedProcessSnapshot(
-  proc: Process,
-): Promise<ManagedProcessSnapshot> {
-  const inspection = proc.start_identity
-    ? await inspectManagedProcess(
-        proc.pid,
-        proc.name,
-        proc.start_identity,
-        proc.command,
-      )
-    : (await isProcessRunning(proc.pid, proc.command))
-      ? "unknown"
-      : "dead";
+/** Inspect ownership per process, but batch port and Windows tree discovery. */
+export async function inspectManagedProcessSnapshots(
+  processes: readonly Process[],
+): Promise<ManagedProcessSnapshot[]> {
+  const states = await Promise.all(
+    processes.map(async (proc) => {
+      const inspection = proc.start_identity
+        ? await inspectManagedProcess(proc.pid, proc.name, proc.start_identity, proc.command)
+        : (await isProcessRunning(proc.pid, proc.command))
+          ? "unknown"
+          : "dead";
+      const running =
+        inspection === "alive" ||
+        (inspection === "unknown" && !proc.start_identity && proc.pid > 0);
+      if (!running && (inspection === "dead" || inspection === "mismatch")) {
+        clearProcessOwnership(proc.name, { pid: proc.pid, startIdentity: proc.start_identity });
+      }
+      return running;
+    }),
+  );
+  const roots = processes.filter((_, i) => states[i]).map((proc) => proc.pid);
+  const scan: ListenerScan = roots.length
+    ? await getManagedListenerSnapshot(roots)
+    : { status: "ok", portsByPid: new Map() };
+  return processes.map((proc, i) => ({
+    name: proc.name,
+    state: states[i] ? "running" : "stopped",
+    pid: states[i] ? proc.pid : null,
+    ports: states[i] ? (scan.portsByPid.get(proc.pid) ?? []) : [],
+    portStatus: states[i] ? scan.status : "ok",
+    startedAt: proc.timestamp,
+  }));
+}
 
-  const running =
-    inspection === "alive" ||
-    (inspection === "unknown" && !proc.start_identity && proc.pid > 0);
-
-  if (!running) {
-    if (inspection === "dead" || inspection === "mismatch") {
-      clearProcessOwnership(proc.name, {
-        pid: proc.pid,
-        startIdentity: proc.start_identity,
-      });
-    }
-    return {
-      name: proc.name,
-      state: "stopped",
-      pid: null,
-      ports: [],
-      startedAt: proc.timestamp,
-    };
-  }
-
-  try {
-    const resolved = await resolvePidWithPorts(proc.pid);
-    return {
-      name: proc.name,
-      state: "running",
-      pid: resolved.pid > 0 ? resolved.pid : proc.pid,
-      ports: resolved.ports,
-      startedAt: proc.timestamp,
-    };
-  } catch {
-    return {
-      name: proc.name,
-      state: "running",
-      pid: proc.pid,
-      ports: [],
-      startedAt: proc.timestamp,
-    };
-  }
+export async function inspectManagedProcessSnapshot(proc: Process): Promise<ManagedProcessSnapshot> {
+  return (await inspectManagedProcessSnapshots([proc]))[0];
 }
 
 export function formatShortRuntime(

@@ -1007,7 +1007,7 @@ describe("guard CLI toggles", () => {
 
       let proc = getProcess(name);
       expect(proc).toBeDefined();
-      expect(proc?.env ?? "").not.toContain("BGR_KEEP_ALIVE=true");
+      expect(proc?.env ?? "").not.toContain('"BGR_KEEP_ALIVE":"true"');
 
       await handleGuardToggle(name, true);
 
@@ -1015,7 +1015,7 @@ describe("guard CLI toggles", () => {
 
       proc = getProcess(name);
       expect(proc).toBeDefined();
-      expect(proc?.env ?? "").toContain("BGR_KEEP_ALIVE=true");
+      expect(proc?.env ?? "").toContain('"BGR_KEEP_ALIVE":"true"');
       expect(getProcess(watcherName)).toBeDefined();
 
       await handleGuardToggle(name, false);
@@ -1024,7 +1024,7 @@ describe("guard CLI toggles", () => {
 
       proc = getProcess(name);
       expect(proc).toBeDefined();
-      expect(proc?.env ?? "").not.toContain("BGR_KEEP_ALIVE=true");
+      expect(proc?.env ?? "").not.toContain('"BGR_KEEP_ALIVE":"true"');
       expect(getProcess(watcherName)).toBeNull();
     } finally {
       const watcherProc = getProcess(watcherName);

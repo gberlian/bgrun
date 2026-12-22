@@ -114,7 +114,7 @@ export function generateCommandBasedProcessName(command: string): string {
 export function shellQuoteArg(arg: string): string {
   if (process.platform === "win32") {
     if (/^[A-Za-z0-9_./:\\-]+$/.test(arg)) return arg;
-    return `"${arg.replace(/"/g, '\\"')}"`;
+    return `"${arg.replace(/(\\*)"/g, "$1$1\\\"").replace(/(\\+)$/g, "$1$1")}"`;
   }
 
   if (/^[A-Za-z0-9_./:-]+$/.test(arg)) return arg;

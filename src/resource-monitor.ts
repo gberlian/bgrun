@@ -28,6 +28,8 @@ export type ResourceSnapshotOptions = {
   portsOnly?: boolean;
   sort?: ResourceSort;
   limit?: number;
+  /** Default true for compatibility. Set false for memory-only sampling (zero port scans). */
+  includePorts?: boolean;
 };
 
 function processGroup(env: Record<string, string>): string {
@@ -63,7 +65,10 @@ function finalizeRows(
 
 export async function sampleManagedResources(
   options: ResourceSnapshotOptions = {},
+  listeners: typeof getListeningPortsByPid = getListeningPortsByPid,
 ): Promise<ResourceSnapshotRow[]> {
+  if (options.portsOnly && options.includePorts === false)
+    throw new Error("portsOnly requires includePorts");
   const processes = getCurrentProcesses().filter((proc) => {
     if (isInternalProcessName(proc.name)) return false;
     if (!options.filter) return true;
@@ -75,7 +80,7 @@ export async function sampleManagedResources(
 
   const [resources, portsByPid] = await Promise.all([
     getProcessBatchResources(pids),
-    getListeningPortsByPid(pids),
+    options.includePorts === false ? Promise.resolve(new Map<number, number[]>()) : listeners(pids),
   ]);
 
   const rows = processes.map<ResourceSnapshotRow>((proc) => {
@@ -140,10 +145,13 @@ function systemRow(
 
 export async function sampleSystemResources(
   options: ResourceSnapshotOptions = {},
+  listeners: typeof getListeningPortsByPid = getListeningPortsByPid,
 ): Promise<ResourceSnapshotRow[]> {
+  if (options.portsOnly && options.includePorts === false)
+    throw new Error("portsOnly requires includePorts");
   const [processes, portsByPid] = await Promise.all([
     getSystemProcessResources(),
-    getListeningPortsByPid(),
+    options.includePorts === false ? Promise.resolve(new Map<number, number[]>()) : listeners(),
   ]);
   const managedByPid = findManagedNameByPid();
   const rows = processes.map((proc) =>

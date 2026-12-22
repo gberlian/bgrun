@@ -24,6 +24,7 @@ export {
   ensure,
   get,
   getDefaultBgrun,
+  hostMemory,
   list,
   logs,
   remove,
@@ -33,6 +34,8 @@ export {
   stop,
 } from "./sdk";
 
+export type { HostMemorySnapshot, MemoryPressure, FieldStatus } from "./host-memory";
+export { sampleHostMemory } from "./host-memory";
 export type { Process, History } from "./db";
 export type { SystemProcessResource } from "./platform";
 export type {

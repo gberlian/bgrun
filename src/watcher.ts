@@ -24,7 +24,8 @@ import {
 } from "./platform";
 import { runProcess } from "./commands/run";
 import { getProcessBirthId } from "./process-identity";
-import { shellQuoteArg } from "./cli-helpers";
+import { joinCommandArgs } from "./cli-helpers";
+import { getInternalCliArgv } from "./internal-command";
 import { getErrorMessage } from "./error-utils";
 import {
   historyRowToGuardEvent,
@@ -68,29 +69,6 @@ function getWatcherLogPaths(watcherName: string) {
   };
 }
 
-async function findDetachedWatcherPid(
-  targetName: string,
-): Promise<number | null> {
-  if (process.platform !== "win32") return null;
-
-  const escaped = targetName.replace(/'/g, "''");
-  const result = await psExec(
-    `Get-CimInstance Win32_Process -Filter "Name='bun.exe'" | Where-Object { $_.CommandLine -like '*--_watch-process*' -and $_.CommandLine -like '*${escaped}*' } | Sort-Object -Property CreationDate -Descending | Select-Object -First 1 -ExpandProperty ProcessId`,
-    4000,
-  );
-  const pid = parseInt(result.trim(), 10);
-  return Number.isInteger(pid) && pid > 0 ? pid : null;
-}
-
-function getInternalWatcherCommand(targetName: string): {
-  storedCommand: string;
-  spawnCommand: string;
-} {
-  const quotedTarget = shellQuoteArg(targetName);
-  const command = `bunx bgrun --_watch-process ${quotedTarget}`;
-  return { storedCommand: command, spawnCommand: command };
-}
-
 async function spawnWatcherProcess(
   targetName: string,
   watcherName: string,
@@ -98,8 +76,9 @@ async function spawnWatcherProcess(
   const { stdoutPath, stderrPath } = getWatcherLogPaths(watcherName);
   await Promise.all([Bun.write(stdoutPath, ""), Bun.write(stderrPath, "")]);
 
-  const { storedCommand, spawnCommand } = getInternalWatcherCommand(targetName);
-  const newProcess = await spawnProcess(getShellCommand(spawnCommand), {
+  const watcherArgv = getInternalCliArgv(["--_watch-process", targetName]);
+  const storedCommand = joinCommandArgs(watcherArgv);
+  const newProcess = await spawnProcess(watcherArgv, {
     env: {
       ...Bun.env,
       BGRUN_HOME: getBgrHome(),
@@ -117,10 +96,7 @@ async function spawnWatcherProcess(
   newProcess.unref();
   await Bun.sleep(1_000);
 
-  let actualPid = await findChildPid(newProcess.pid);
-  if (!(await isProcessRunning(actualPid, storedCommand))) {
-    actualPid = (await findDetachedWatcherPid(targetName)) ?? 0;
-  }
+  const actualPid = newProcess.pid;
 
   if (actualPid <= 0 || !(await isProcessRunning(actualPid, storedCommand))) {
     throw new Error(`Guard for "${targetName}" failed to stay running`);
@@ -132,6 +108,7 @@ async function spawnWatcherProcess(
       pid: actualPid,
       workdir: getHomeDir(),
       command: storedCommand,
+      argv: JSON.stringify(watcherArgv),
       name: watcherName,
       env: stringifyEnvString({
         BGR_KEEP_ALIVE: "false",

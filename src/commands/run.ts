@@ -1,4 +1,6 @@
-import { spawnProcess } from "../process-spawn";
+import { assertSupportedManagedRuntime, spawnProcess } from "../process-spawn";
+import { parseManagedCommand, validateManagedArgv } from "../managed-command";
+import { joinCommandArgs } from "../cli-helpers";
 import type { CommandOptions } from "../types";
 import {
   addHistoryEntry,
@@ -128,6 +130,7 @@ export async function runProcess(
 ): Promise<RunProcessResult> {
   const name = options.name;
   validateName(name);
+  assertSupportedManagedRuntime();
 
   if (
     options.dbPath &&
@@ -147,27 +150,28 @@ export async function runProcess(
     );
     validateDirectory(directory);
 
-    const command = resolveInternalBgrunCommand(
-      options.command ?? existing?.command ?? "",
-    );
-    if (!command.trim() || command.includes("\0")) {
-      throw new Error("A nonempty command is required");
-    }
-
-    const argv: unknown =
+    const rawArgv: unknown =
       options.argv ??
       (options.command === undefined && existing?.argv
         ? JSON.parse(existing.argv)
         : undefined);
     if (
-      argv !== undefined &&
-      (!Array.isArray(argv) ||
-        argv.length === 0 ||
-        argv.some((arg) => typeof arg !== "string" || arg.includes("\0")))
-    ) {
-      throw new Error("argv must be a nonempty string array without NUL bytes");
-    }
-    const spawnArgs = argv as string[] | undefined;
+      rawArgv !== undefined &&
+      (!Array.isArray(rawArgv) || rawArgv.some((arg) => typeof arg !== "string"))
+    )
+      throw new Error("argv must be a string array");
+    const label =
+      options.command ??
+      existing?.command ??
+      (rawArgv ? joinCommandArgs(rawArgv as string[]) : "");
+    const command =
+      rawArgv !== undefined ? label : resolveInternalBgrunCommand(label);
+    if (!command.trim() || command.includes("\0"))
+      throw new Error("A nonempty command is required");
+    const spawnArgs =
+      rawArgv !== undefined
+        ? validateManagedArgv(rawArgv as string[])
+        : parseManagedCommand(command);
 
     const configPath =
       options.configPath ?? existing?.configPath ?? ".config.toml";
@@ -318,7 +322,7 @@ export async function runProcess(
       stdout_path: stdoutPath,
       stderr_path: stderrPath,
       start_identity: "",
-      argv: spawnArgs ? JSON.stringify(spawnArgs) : "",
+      argv: JSON.stringify(spawnArgs),
     };
 
     try {
@@ -346,7 +350,7 @@ export async function runProcess(
       }
 
       const spawnedChild = (await spawnProcess(
-        spawnArgs ?? getShellCommand(command),
+        spawnArgs,
         {
           cwd: directory,
           env: buildManagedProcessEnv(Bun.env, env, sources.removed),

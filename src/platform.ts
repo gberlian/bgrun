@@ -383,6 +383,16 @@ export async function inspectManagedProcess(
   if (currentIdentity !== startIdentity) return "mismatch";
   if (isWindows()) return "alive";
 
+  if (process.platform !== "linux") {
+    // No /proc on macOS/BSD: a matching start time already proves identity.
+    // Best effort: confirm the name marker via ps -E, never fail on it.
+    try {
+      const out = Bun.spawnSync(["ps", "-E", "-ww", "-o", "command=", "-p", String(pid)]).stdout.toString();
+      if (out.includes("BGR_PROCESS_NAME=") && !out.includes(`BGR_PROCESS_NAME=${processName}`)) return "mismatch";
+    } catch {}
+    return "alive";
+  }
+
   try {
     const environ = fs.readFileSync(`/proc/${pid}/environ`, "utf8");
     return environ.includes(`BGR_PROCESS_NAME=${processName}\0`)
@@ -529,21 +539,66 @@ async function getOtherRegisteredPids(targetPid: number): Promise<Set<number>> {
   }
 }
 
-async function getWindowsProcessTree(): Promise<Map<number, number>> {
+export type WindowsProcessInfo = { parentPid: number; name: string };
+
+async function getWindowsProcessInfo(): Promise<Map<number, WindowsProcessInfo>> {
   const output = await psExec(
-    "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress",
+    "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Json -Compress",
     10000,
   );
-  if (!output.trim()) return new Map();
+  if (!output.trim()) throw new Error("Windows process tree unavailable");
   const parsed = JSON.parse(output);
   const rows = Array.isArray(parsed) ? parsed : [parsed];
   return new Map(
     rows
-      .map(
-        (row) => [Number(row.ProcessId), Number(row.ParentProcessId)] as const,
-      )
-      .filter(([child, parent]) => child > 0 && parent >= 0),
+      .map((row): [number, WindowsProcessInfo] => [
+        Number(row.ProcessId),
+        { parentPid: Number(row.ParentProcessId), name: String(row.Name || "").toLowerCase() },
+      ])
+      .filter(([pid, info]) => Number.isSafeInteger(pid) && pid > 0 && Number.isSafeInteger(info.parentPid) && info.parentPid >= 0),
   );
+}
+
+async function getWindowsProcessTree(): Promise<Map<number, number>> {
+  return new Map([...(await getWindowsProcessInfo())].map(([pid, info]) => [pid, info.parentPid]));
+}
+
+/**
+ * Attribute listeners to their original managed wrapper without changing ownership.
+ * A registered descendant is a boundary: it and its descendants belong to another
+ * managed process. Ignore conhost console helpers, and bound traversal for safety.
+ */
+export function attributeWindowsManagedPorts(
+  roots: readonly number[],
+  processes: ReadonlyMap<number, WindowsProcessInfo>,
+  actualListeners: ReadonlyMap<number, number[]>,
+  registered: ReadonlySet<number>,
+): Map<number, number[]> {
+  const children = new Map<number, number[]>();
+  for (const [pid, info] of processes) {
+    if (pid === info.parentPid) continue;
+    const peers = children.get(info.parentPid) ?? [];
+    peers.push(pid);
+    children.set(info.parentPid, peers);
+  }
+  const associated = new Map<number, number[]>();
+  for (const root of roots) {
+    if (!Number.isSafeInteger(root) || root <= 0) continue;
+    const found = new Set<number>();
+    const seen = new Set<number>();
+    const queue = [{ pid: root, depth: 0 }];
+    while (queue.length && seen.size < 4096) {
+      const { pid, depth } = queue.shift()!;
+      if (seen.has(pid) || (pid !== root && registered.has(pid))) continue;
+      seen.add(pid);
+      if (processes.get(pid)?.name === "conhost.exe") continue;
+      for (const port of actualListeners.get(pid) ?? []) found.add(port);
+      if (depth >= 32) continue;
+      for (const child of children.get(pid) ?? []) queue.push({ pid: child, depth: depth + 1 });
+    }
+    associated.set(root, [...found].sort((a, b) => a - b));
+  }
+  return associated;
 }
 
 /**
@@ -1101,158 +1156,159 @@ function addListeningPort(
   port: number,
   filter: Set<number> | null,
 ) {
-  if (pid <= 0 || port <= 0 || port > 65535) return;
+  if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(port) || port <= 0 || port > 65535) return;
   if (filter && !filter.has(pid)) return;
   const ports = map.get(pid) || new Set<number>();
   ports.add(port);
   map.set(pid, ports);
 }
 
-/**
- * Snapshot listening TCP ports for many processes with one OS query.
- * This is intentionally LISTEN-only so reverse-proxy/client connections are
- * never confused with local port ownership.
- */
-export async function getListeningPortsByPid(
-  pids?: number[],
-): Promise<Map<number, number[]>> {
-  const filter = pids ? new Set(pids.filter((pid) => pid > 0)) : null;
-  const result = new Map<number, Set<number>>();
+const sortPorts = (ports: Map<number, Set<number>>): Map<number, number[]> =>
+  new Map([...ports].map(([pid, items]) => [pid, [...items].sort((a, b) => a - b)]));
 
+export type ListenerScan = {
+  /** 'partial' means some listener ownership was hidden by the OS. */
+  status: "ok" | "partial" | "unavailable";
+  portsByPid: Map<number, number[]>;
+  error?: string;
+};
+export type PortCommandResult = { exitCode: number; stdout: string };
+
+/** Parse the local address, never the peer address; match exact pid= tokens. */
+export function parseSsListeners(output: string, pids?: readonly number[]): ListenerScan {
+  const filter = pids ? new Set(pids) : null;
+  const ports = new Map<number, Set<number>>();
+  let hiddenOwners = false;
+  for (const line of output.split(/\r?\n/)) {
+    const cols = line.trim().split(/\s+/);
+    if (cols[0] !== "LISTEN" || cols.length < 4) continue;
+    const match = /:(\d+)$/.exec(cols[3]);
+    if (!match) continue;
+    const port = Number(match[1]);
+    const owners = [...line.matchAll(/(?:^|[,\s(])pid=(\d+)(?=[,\s)]|$)/g)];
+    if (!owners.length) hiddenOwners = true;
+    for (const owner of owners) addListeningPort(ports, Number(owner[1]), port, filter);
+  }
+  return { status: hiddenOwners ? "partial" : "ok", portsByPid: sortPorts(ports) };
+}
+
+export function parseLsofListeners(output: string, pids?: readonly number[]): Map<number, number[]> {
+  const filter = pids ? new Set(pids) : null;
+  const ports = new Map<number, Set<number>>();
+  for (const line of output.split(/\r?\n/)) {
+    const cols = line.trim().split(/\s+/);
+    if (cols.length < 9 || !/^\d+$/.test(cols[1] ?? "") || !cols.includes("TCP") || !/\(LISTEN\)\s*$/.test(line)) continue;
+    const match = /:(\d+)\s+\(LISTEN\)\s*$/.exec(line);
+    if (match) addListeningPort(ports, Number(cols[1]), Number(match[1]), filter);
+  }
+  return sortPorts(ports);
+}
+
+/** Injectable command boundary for exit-status and fallback regression coverage. */
+export async function discoverUnixListeners(
+  ss: () => Promise<PortCommandResult>,
+  lsof: (pids?: readonly number[]) => Promise<PortCommandResult>,
+  pids?: readonly number[],
+): Promise<ListenerScan> {
+  let ssError = "ss unavailable";
   try {
-    if (isWindows()) {
-      const output = await processOutput(["netstat", "-ano"]);
-      for (const line of output.split("\n")) {
-        const match = line.match(
-          /^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$/i,
-        );
-        if (!match) continue;
-        addListeningPort(
-          result,
-          parseInt(match[2], 10),
-          parseInt(match[1], 10),
-          filter,
-        );
-      }
-    } else {
-      const output = await $`ss -ltnpH`.nothrow().quiet().text();
-      for (const line of output.split("\n")) {
-        const columns = line.trim().split(/\s+/);
-        if (columns.length < 4) continue;
-        const local = columns[3] || "";
-        const portMatch = local.match(/:(\d+)$/);
-        if (!portMatch) continue;
-        const port = parseInt(portMatch[1], 10);
-        for (const pidMatch of line.matchAll(/pid=(\d+)/g)) {
-          addListeningPort(result, parseInt(pidMatch[1], 10), port, filter);
-        }
-      }
+    const result = await ss();
+    if (result.exitCode === 0) return parseSsListeners(result.stdout, pids);
+    ssError = `ss exit ${result.exitCode}`;
+  } catch (error) {
+    ssError = `ss: ${String(error)}`;
+  }
+  try {
+    const result = await lsof(pids);
+    if (result.exitCode === 0) return { status: "ok", portsByPid: parseLsofListeners(result.stdout, pids) };
+    return { status: "unavailable", portsByPid: new Map(), error: `${ssError}; lsof exit ${result.exitCode}` };
+  } catch (error) {
+    return { status: "unavailable", portsByPid: new Map(), error: `${ssError}; lsof: ${String(error)}` };
+  }
+}
 
-      if (result.size === 0) {
-        const lsof = await $`lsof -nP -iTCP -sTCP:LISTEN`
-          .nothrow()
-          .quiet()
-          .text();
-        for (const line of lsof.split("\n").slice(1)) {
-          const columns = line.trim().split(/\s+/);
-          if (columns.length < 9) continue;
-          const pid = parseInt(columns[1] || "", 10);
-          const portMatch = line.match(/:(\d+)\s+\(LISTEN\)/);
-          if (!portMatch) continue;
-          addListeningPort(result, pid, parseInt(portMatch[1], 10), filter);
-        }
-      }
+async function runPortCommand(argv: string[]): Promise<PortCommandResult> {
+  const proc = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "ignore", windowsHide: true });
+  const [stdout, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+  return { stdout, exitCode };
+}
+
+export function parseNetstatListeners(output: string, pids?: readonly number[]): Map<number, number[]> {
+  const filter = pids ? new Set(pids) : null;
+  const ports = new Map<number, Set<number>>();
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$/i.exec(line);
+    if (match) addListeningPort(ports, Number(match[2]), Number(match[1]), filter);
+  }
+  return sortPorts(ports);
+}
+
+/** System-wide, single-query listener snapshot; unavailable is not known absence. */
+export async function getListeningPortSnapshot(pids?: number[]): Promise<ListenerScan> {
+  if (pids && !pids.some((pid) => Number.isSafeInteger(pid) && pid > 0))
+    return { status: "ok", portsByPid: new Map() };
+  if (isWindows()) {
+    try {
+      const result = await runPortCommand(["netstat", "-ano"]);
+      return result.exitCode === 0
+        ? { status: "ok", portsByPid: parseNetstatListeners(result.stdout, pids) }
+        : { status: "unavailable", portsByPid: new Map(), error: `netstat exit ${result.exitCode}` };
+    } catch (error) {
+      return { status: "unavailable", portsByPid: new Map(), error: String(error) };
     }
-  } catch {}
-
-  return new Map(
-    [...result.entries()].map(([pid, ports]) => [
-      pid,
-      [...ports].sort((a, b) => a - b),
-    ]),
+  }
+  return discoverUnixListeners(
+    () => runPortCommand(["ss", "-ltnpH"]),
+    (requested) =>
+      runPortCommand(
+        requested?.length
+          ? ["lsof", "-nP", "-a", "-p", requested.join(","), "-iTCP", "-sTCP:LISTEN"]
+          : ["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"],
+      ),
+    pids,
   );
 }
 
-/**
- * Parse Unix lsof LISTEN output and return only true listening TCP ports.
- */
+/** Compatibility helper. For availability, use getListeningPortSnapshot instead. */
+export async function getListeningPortsByPid(pids?: number[]): Promise<Map<number, number[]>> {
+  return (await getListeningPortSnapshot(pids)).portsByPid;
+}
+
+/** Parse Unix lsof LISTEN output and return only true listening TCP ports. */
 export function parseUnixListeningPorts(output: string): number[] {
   const ports = new Set<number>();
-  for (const line of output.split("\n")) {
-    const portMatch = line.match(/:(\d+)\s+\(LISTEN\)/);
-    if (portMatch) {
-      ports.add(parseInt(portMatch[1]));
-    }
+  for (const line of output.split(/\r?\n/)) {
+    const match = /:(\d+)\s+\(LISTEN\)\s*$/.exec(line);
+    if (match && Number(match[1]) > 0 && Number(match[1]) <= 65535) ports.add(Number(match[1]));
   }
-  return Array.from(ports);
+  return [...ports].sort((a, b) => a - b);
 }
 
-/**
- * Get the TCP ports a process is currently listening on by querying the OS.
- * Returns an array of port numbers (empty if none or process not found).
- */
 export async function getProcessPorts(pid: number): Promise<number[]> {
-  try {
-    if (isWindows()) {
-      // netstat -ano lists all connections with PIDs
-      const result = await processOutput(["netstat", "-ano"]);
-      const ports = new Set<number>();
-      for (const line of result.split("\n")) {
-        // Match lines like: TCP    0.0.0.0:3556    0.0.0.0:0    LISTENING    8608
-        const match = line.match(
-          /^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)/,
-        );
-        if (match && parseInt(match[2]) === pid) {
-          ports.add(parseInt(match[1]));
-        }
-      }
-      return Array.from(ports);
-    } else {
-      // Unix: use ss (modern) with fallback to lsof
-      try {
-        const result = await $`ss -tlnp`.nothrow().quiet().text();
-        const ports = new Set<number>();
-        for (const line of result.split("\n")) {
-          if (line.includes(`pid=${pid}`)) {
-            const portMatch = line.match(/:(\d+)\s/);
-            if (portMatch) {
-              ports.add(parseInt(portMatch[1]));
-            }
-          }
-        }
-        if (ports.size > 0) return Array.from(ports);
-      } catch {
-        /* ss not available, try lsof */
-      }
+  if (!Number.isSafeInteger(pid) || pid <= 0) return [];
+  return (await getListeningPortSnapshot([pid])).portsByPid.get(pid) ?? [];
+}
 
-      const result = await $`lsof -Pan -p ${pid} -iTCP -sTCP:LISTEN`
-        .nothrow()
-        .quiet()
-        .text();
-      return parseUnixListeningPorts(result);
-    }
-  } catch {
-    return [];
+/** Associate listener ownership to managed wrapper PIDs, never replace those PIDs. */
+export async function getManagedListenerSnapshot(roots: number[]): Promise<ListenerScan> {
+  if (!isWindows()) return getListeningPortSnapshot(roots);
+  const scan = await getListeningPortSnapshot();
+  if (scan.status === "unavailable") return scan;
+  try {
+    const [processes, registered] = await Promise.all([
+      getWindowsProcessInfo(),
+      import("./db").then(
+        ({ getAllProcesses }) =>
+          new Set(getAllProcesses().map((p) => p.pid).filter((pid) => Number.isSafeInteger(pid) && pid > 0)),
+      ),
+    ]);
+    return { ...scan, portsByPid: attributeWindowsManagedPorts(roots, processes, scan.portsByPid, registered) };
+  } catch (error) {
+    return { ...scan, status: "unavailable", error: `Windows process tree: ${String(error)}` };
   }
 }
 
-export async function resolvePidWithPorts(
-  pid: number,
-): Promise<{ pid: number; ports: number[] }> {
-  const ports = await getProcessPorts(pid);
-  if (ports.length > 0 || !isWindows() || pid <= 0) {
-    return { pid, ports };
-  }
-
-  const childPid = await findChildPid(pid);
-  if (childPid === pid || childPid <= 0) {
-    return { pid, ports };
-  }
-
-  const childPorts = await getProcessPorts(childPid);
-  if (childPorts.length > 0) {
-    return { pid: childPid, ports: childPorts };
-  }
-
-  return { pid, ports };
+export async function resolvePidWithPorts(pid: number): Promise<{ pid: number; ports: number[] }> {
+  const scan = await getManagedListenerSnapshot([pid]);
+  return { pid, ports: scan.portsByPid.get(pid) ?? [] };
 }
