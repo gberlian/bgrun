@@ -18,7 +18,7 @@ async function getPackFiles() {
     throw new Error(`npm pack --dry-run failed: ${stderr || stdout}`);
   }
 
-  const parsed = JSON.parse(stdout) as Array<{
+  const parsed = JSON.parse(stdout.slice(stdout.lastIndexOf("[\n"))) as Array<{
     files: Array<{ path: string }>;
   }>;
   return parsed[0]?.files.map((file) => file.path).sort() ?? [];

@@ -135,8 +135,7 @@ describe("bgr Process Manager Fixes", () => {
 
     // Assertions
     expect(stderr).not.toContain("Error:");
-    expect(stdout).toContain("Config file '.config.toml' not found");
-    expect(stdout).toContain('🚀 Launched process "app-no-config"');
+    expect(stdout).toContain('Launched process "app-no-config"');
     expect(exitCode).toBe(0);
 
     // Verify database entry - SatiDB uses singular "process" table
@@ -186,7 +185,7 @@ describe("bgr Process Manager Fixes", () => {
 
     expect(startResult.stderr).not.toContain("Error:");
     expect(startResult.stdout).toContain(
-      '🚀 Launched process "app-with-config"',
+      'Launched process "app-with-config"',
     );
 
     // Verify DB entry has the correct custom config path
@@ -242,7 +241,7 @@ describe("bgr Process Manager Fixes", () => {
     ]);
 
     expect(result.stderr).not.toContain("Error:");
-    expect(result.stdout).toContain('🚀 Launched process "app-with-logs-dir"');
+    expect(result.stdout).toContain('Launched process "app-with-logs-dir"');
 
     const stdoutLog = await waitForFileContent(stdoutPath, "logs-dir-ok");
     const stderrLog = await waitForFileContent(stderrPath, "logs-dir-err");

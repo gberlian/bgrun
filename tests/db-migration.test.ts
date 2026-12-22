@@ -74,7 +74,7 @@ describe("legacy DB migration guard", () => {
   test("skips legacy copy when BGRUN_DISABLE_LEGACY_MIGRATION=1", async () => {
     const testDbPath = setFreshTestDbName();
     process.env.BGRUN_DISABLE_LEGACY_MIGRATION = "1";
-    await importFreshDbModule();
+    (await importFreshDbModule()).getDb();
     expect(existsSync(testDbPath)).toBe(true);
     const db = new Database(testDbPath);
     const marker = db
@@ -89,7 +89,7 @@ describe("legacy DB migration guard", () => {
   test("still migrates legacy DB by default", async () => {
     const testDbPath = setFreshTestDbName();
     delete process.env.BGRUN_DISABLE_LEGACY_MIGRATION;
-    await importFreshDbModule({ silenceLogs: true });
+    (await importFreshDbModule({ silenceLogs: true })).getDb();
     expect(existsSync(testDbPath)).toBe(true);
     const db = new Database(testDbPath);
     const marker = db
