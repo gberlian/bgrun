@@ -1,5 +1,3 @@
-export const DEFAULT_GUARD_INTERVAL_MS = 5_000;
-export const GUARD_CRASH_THRESHOLD = 5;
 export const GUARD_MAX_BACKOFF_MS = 5 * 60_000;
 export const GUARD_STABILITY_WINDOW_MS = 120_000;
 export const MEMORY_LIMIT_HITS_REQUIRED = 3;
@@ -32,8 +30,8 @@ export function parseMemoryLimitMb(env: Record<string, string>): number {
   }
 }
 
+/** Wait after the nth restart in a row: 1 s, 2 s, 4 s, ... up to 5 minutes. */
 export function getGuardBackoffMs(restartCount: number): number {
-  if (restartCount <= GUARD_CRASH_THRESHOLD) return 0;
-  const exponent = restartCount - GUARD_CRASH_THRESHOLD;
-  return Math.min(30_000 * 2 ** (exponent - 1), GUARD_MAX_BACKOFF_MS);
+  if (restartCount <= 0) return 0;
+  return Math.min(1_000 * 2 ** (restartCount - 1), GUARD_MAX_BACKOFF_MS);
 }

@@ -1,0 +1,208 @@
+import { join } from 'node:path';
+import { runProcess } from './commands/run';
+import { addHistoryEntry, getAllProcesses, getCurrentProcesses, getProcess, type Process } from './db';
+import { getErrorMessage } from './error-utils';
+import {
+  GUARD_STABILITY_WINDOW_MS,
+  MEMORY_LIMIT_HITS_REQUIRED,
+  getGuardBackoffMs,
+  parseMemoryLimitMb,
+} from './guard-policy';
+import type { GuardRestartReason } from './history-events';
+import { getInternalCliArgv } from './internal-command';
+import { rotateAllLogs } from './log-rotation';
+import { readLogTail } from './log-io';
+import { acquireProcessOperationLock, getProcessLockOwner, isProcessOperationLocked } from './operation-locks';
+import { getBgrHome } from './paths';
+import { isManagedProcessRunning } from './platform';
+import { getProcessBirthId } from './process-identity';
+import { spawnProcess } from './process-spawn';
+import { readProcessTable, treeMemoryBytes, type ProcessTable } from './process-tree';
+import { cleanEnvironment } from './service-settings';
+import { getWatchedProcessName, isInternalProcessName, parseEnvString } from './utils';
+import { stopProcessWatcher } from './watcher';
+import { isBootInstalled } from './boot';
+
+export const GUARD_PROCESS_NAME = 'bgr-guard';
+const GUARD_INTERVAL_MS = 2_000;
+const LOG_ROTATION_INTERVAL_MS = 60_000;
+const IDLE_EXIT_MS = 10_000;
+
+type GuardState = { restarts: number; nextRestartAt: number; aliveSince: number; memoryHits: number };
+
+export function getGuardStatus(): { running: boolean; pid: number | null } {
+  const running = isProcessOperationLocked(GUARD_PROCESS_NAME);
+  return { running, pid: running ? (getProcessLockOwner(GUARD_PROCESS_NAME)?.pid ?? null) : null };
+}
+
+/** Start this home's guard unless it already runs. */
+export async function ensureGuard(): Promise<number> {
+  const current = getGuardStatus();
+  if (current.running) return current.pid ?? 0;
+  const home = getBgrHome();
+  const stderrPath = join(home, 'guard-err.txt');
+  const child = await spawnProcess(getInternalCliArgv(['--_guard', home]), {
+    cwd: home,
+    env: { ...cleanEnvironment(), BGR_PROCESS_NAME: GUARD_PROCESS_NAME },
+    stdin: 'ignore',
+    stdoutPath: join(home, 'guard-out.txt'),
+    stderrPath,
+    detached: true,
+    windowsHide: true,
+  });
+  child.unref();
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    const status = getGuardStatus();
+    if (status.pid) return status.pid;
+    await Bun.sleep(100);
+  }
+  throw new Error(`The bgrun guard did not start: ${readLogTail(stderrPath, 10, 16 * 1024).trim()}`);
+}
+
+export async function stopGuard(): Promise<boolean> {
+  const { pid } = getGuardStatus();
+  if (!pid || pid === process.pid) return false;
+  process.kill(pid, 'SIGTERM');
+  for (let i = 0; i < 100; i++) {
+    if (!getGuardStatus().running) return true;
+    await Bun.sleep(100);
+  }
+  throw new Error(`The bgrun guard (PID ${pid}) did not stop`);
+}
+
+function log(message: string): void {
+  console.log(`[${new Date().toISOString()}] ${message}`);
+}
+
+async function isAlive(proc: Process, table: ProcessTable): Promise<boolean> {
+  const row = table.get(proc.pid);
+  if (row && !row.zombie && proc.start_identity && getProcessBirthId(proc.pid) === proc.start_identity) return true;
+  // Slower check, also for Docker commands and records without a start time.
+  return isManagedProcessRunning(proc.pid, proc.name, proc.command, proc.start_identity);
+}
+
+function memoryUsed(proc: Process, table: ProcessTable): number {
+  const others = new Set(getAllProcesses().map((other) => other.pid).filter((pid) => pid > 0 && pid !== proc.pid));
+  return treeMemoryBytes(table, proc.pid, others);
+}
+
+async function restartService(proc: Process, reason: GuardRestartReason, state: GuardState, memoryBytes: number, memoryLimitMb: number) {
+  state.restarts++;
+  const backoffMs = getGuardBackoffMs(state.restarts);
+  state.nextRestartAt = Date.now() + backoffMs;
+  state.aliveSince = 0;
+  state.memoryHits = 0;
+  const details = {
+    by: GUARD_PROCESS_NAME,
+    count: state.restarts,
+    backoffMs,
+    reason,
+    memoryBytes: memoryBytes || undefined,
+    memoryLimitMb: memoryLimitMb || undefined,
+  };
+  try {
+    // expectedPid: do nothing if someone stopped or restarted it in the meantime.
+    const result = await runProcess({ name: proc.name, force: true, expectedPid: proc.pid });
+    if (result.process.pid === proc.pid || result.process.pid <= 0) return;
+    addHistoryEntry(proc.name, 'guard_restart', result.process.pid, details);
+    log(`restarted '${proc.name}' (${reason}, restart ${state.restarts}, next delay ${backoffMs / 1000} s)`);
+  } catch (error) {
+    if (!getProcess(proc.name)) return;
+    if (getErrorMessage(error).includes('operation is already in progress')) {
+      state.restarts--;
+      state.nextRestartAt = 0;
+      return;
+    }
+    addHistoryEntry(proc.name, 'guard_restart_failed', proc.pid, { ...details, error: getErrorMessage(error) });
+    log(`restart of '${proc.name}' failed (${reason}, attempt ${state.restarts}, next delay ${backoffMs / 1000} s)`);
+  }
+}
+
+async function checkService(proc: Process, table: ProcessTable, state: GuardState): Promise<void> {
+  const now = Date.now();
+  const memoryLimitMb = parseMemoryLimitMb(parseEnvString(proc.env));
+  let reason: GuardRestartReason | null = null;
+  let memoryBytes = 0;
+  if (!(await isAlive(proc, table))) {
+    reason = 'crash';
+  } else {
+    state.aliveSince ||= now;
+    if (now - state.aliveSince >= GUARD_STABILITY_WINDOW_MS) state.restarts = 0;
+    if (memoryLimitMb > 0 && parseEnvString(proc.env).BGR_MEMORY_RESTART !== 'false') {
+      memoryBytes = memoryUsed(proc, table);
+      state.memoryHits = memoryBytes > memoryLimitMb * 1024 * 1024 ? state.memoryHits + 1 : 0;
+      if (state.memoryHits >= MEMORY_LIMIT_HITS_REQUIRED) reason = 'memory';
+    }
+  }
+  if (!reason) return;
+  if (reason === 'crash') state.aliveSince = 0;
+  if (now < state.nextRestartAt) return;
+  if (getProcess(proc.name)?.pid !== proc.pid || isProcessOperationLocked(proc.name)) return;
+  await restartService(proc, reason, state, memoryBytes, memoryLimitMb);
+}
+
+/** Guard loop: one per bgrun home. Returns when another guard owns the home or nothing is left to guard. */
+export async function runGuard(): Promise<void> {
+  let release: () => void;
+  try {
+    release = acquireProcessOperationLock(GUARD_PROCESS_NAME);
+  } catch {
+    return;
+  }
+  const quit = () => {
+    log('guard stopped; services keep running');
+    release();
+    process.exit(0);
+  };
+  process.on('SIGTERM', quit);
+  process.on('SIGINT', quit);
+
+  const configured = Number(process.env.BGR_GUARD_INTERVAL_MS);
+  const intervalMs = configured >= 100 ? configured : GUARD_INTERVAL_MS;
+  const states = new Map<string, GuardState>();
+  const busy = new Set<string>();
+  let rotatedAt = 0;
+  let neededAt = Date.now();
+  log(`guard started (PID ${process.pid})`);
+  for (const { name } of getAllProcesses()) {
+    const watched = getWatchedProcessName(name);
+    if (watched) await stopProcessWatcher(watched).catch((error) => console.error(getErrorMessage(error)));
+  }
+
+  try {
+    while (true) {
+      try {
+        const services = getCurrentProcesses().filter((proc) => !isInternalProcessName(proc.name));
+        const guarded = services.filter((proc) => parseEnvString(proc.env).BGR_KEEP_ALIVE === 'true');
+        if (guarded.length || busy.size || isBootInstalled()) neededAt = Date.now();
+        if (Date.now() - neededAt > IDLE_EXIT_MS) return;
+
+        const table: ProcessTable = guarded.length && process.platform !== 'win32' ? readProcessTable() : new Map();
+        for (const proc of guarded) {
+          // PID 0 is an intentional stop.
+          if (proc.pid <= 0) states.delete(proc.name);
+          if (proc.pid <= 0 || busy.has(proc.name) || isProcessOperationLocked(proc.name)) continue;
+          const state = states.get(proc.name) ?? { restarts: 0, nextRestartAt: 0, aliveSince: 0, memoryHits: 0 };
+          states.set(proc.name, state);
+          busy.add(proc.name);
+          checkService(proc, table, state)
+            .catch((error) => console.error(`${proc.name}: ${getErrorMessage(error)}`))
+            .finally(() => busy.delete(proc.name));
+        }
+
+        if (Date.now() - rotatedAt >= LOG_ROTATION_INTERVAL_MS) {
+          rotatedAt = Date.now();
+          const own = { name: GUARD_PROCESS_NAME, stdout_path: join(getBgrHome(), 'guard-out.txt'), stderr_path: join(getBgrHome(), 'guard-err.txt') };
+          const { rotated } = rotateAllLogs(() => [...services, own]);
+          if (rotated.length) log(`rotated ${rotated.join(', ')}`);
+        }
+      } catch (error) {
+        console.error(`guard check failed: ${getErrorMessage(error)}`);
+      }
+      await Bun.sleep(intervalMs);
+    }
+  } finally {
+    release();
+  }
+}

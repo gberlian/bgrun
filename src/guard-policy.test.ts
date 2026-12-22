@@ -28,14 +28,8 @@ describe("parseMemoryLimitMb", () => {
 });
 
 describe("getGuardBackoffMs", () => {
-  test("allows the initial restart window", () => {
-    expect(getGuardBackoffMs(1)).toBe(0);
-    expect(getGuardBackoffMs(5)).toBe(0);
-  });
-
-  test("backs off exponentially and caps", () => {
-    expect(getGuardBackoffMs(6)).toBe(30_000);
-    expect(getGuardBackoffMs(7)).toBe(60_000);
+  test("doubles from one second and caps", () => {
+    expect([0, 1, 2, 3, 4].map(getGuardBackoffMs)).toEqual([0, 1_000, 2_000, 4_000, 8_000]);
     expect(getGuardBackoffMs(100)).toBe(GUARD_MAX_BACKOFF_MS);
   });
 });

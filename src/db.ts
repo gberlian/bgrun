@@ -4,7 +4,7 @@ import { join, dirname } from "path";
 import { getBgrHome, getDatabasePath } from "./paths";
 import { onDefaultBgrunRuntimeChange } from "./runtime-context";
 import { parseEnvString, stringifyEnvString } from "./env";
-import { existsSync } from "fs";
+import { chmodSync, existsSync, mkdirSync } from "fs";
 import { retry } from "./async-utils";
 import { hasErrorCode } from "./error-utils";
 import { selectLatestByName } from "./process-records";
@@ -76,7 +76,8 @@ function shouldAutoMigrateLegacyDb() {
 function createDatabase(): ProcessDatabase {
   const activeHome = getBgrHome();
   const activeDbPath = getDatabasePath();
-  ensureDir(activeHome);
+  // The database holds environment values, so other users must not read it.
+  mkdirSync(activeHome, { recursive: true, mode: 0o700 });
   ensureDir(dirname(activeDbPath));
 
   const legacyDbPath = join(activeHome, "bgr_v2.sqlite");
@@ -116,6 +117,9 @@ export function getDb(): ProcessDatabase {
   let database = databases.get(activeDbPath);
   if (!database) {
     database = createDatabase();
+    try {
+      if (process.platform !== "win32") chmodSync(activeDbPath, 0o600);
+    } catch {}
     databases.set(activeDbPath, database);
   }
   return database;

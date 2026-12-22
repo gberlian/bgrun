@@ -7,34 +7,37 @@
  * 3. Periodic rotation check — runs on an interval in the dashboard
  */
 
-import { existsSync, statSync, readFileSync, writeFileSync } from "fs";
+import { closeSync, openSync, readSync, statSync, writeFileSync } from "fs";
 
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 const DEFAULT_KEEP_LINES = 5000; // Keep last 5000 lines on rotation
 const DEFAULT_CHECK_INTERVAL_MS = 60_000; // Check every 60s
 
-/** Rotate a single log file if it exceeds maxBytes */
+/** When a log exceeds maxBytes, keep its last lines: at most keepLines and half of maxBytes. */
 export function rotateLogFile(
   filePath: string,
   maxBytes: number = DEFAULT_MAX_BYTES,
   keepLines: number = DEFAULT_KEEP_LINES,
 ): boolean {
   try {
-    if (!existsSync(filePath)) return false;
-
-    const stat = statSync(filePath);
-    if (stat.size <= maxBytes) return false;
-
-    // Read file, keep last N lines
-    const content = readFileSync(filePath, "utf-8");
-    const lines = content.split("\n");
-
-    if (lines.length <= keepLines) return false;
-
-    const truncated = lines.slice(-keepLines);
-    const header = `--- [bgrun] Log rotated at ${new Date().toISOString()} (was ${lines.length} lines, ${formatBytes(stat.size)}) ---\n`;
-    writeFileSync(filePath, header + truncated.join("\n"));
-
+    const { size } = statSync(filePath);
+    if (size <= maxBytes) return false;
+    // Read only the part that is kept, however large the file has grown.
+    const tail = Buffer.alloc(Math.floor(maxBytes / 2));
+    const fd = openSync(filePath, "r");
+    try {
+      readSync(fd, tail, 0, tail.length, size - tail.length);
+    } finally {
+      closeSync(fd);
+    }
+    const text = tail.toString("utf8");
+    const kept = text
+      .slice(text.indexOf("\n") + 1)
+      .split("\n")
+      .slice(-keepLines - 1);
+    const header = `--- [bgrun] Log rotated at ${new Date().toISOString()} (was ${formatBytes(size)}) ---\n`;
+    // The service keeps appending to the same file, so it is rewritten in place.
+    writeFileSync(filePath, header + kept.join("\n"));
     return true;
   } catch {
     return false;

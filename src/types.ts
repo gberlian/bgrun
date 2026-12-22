@@ -1,3 +1,5 @@
+import type { ServiceSettings } from './service-settings';
+
 export interface CommandOptions {
   remoteName?: string;
   command?: string;
@@ -15,4 +17,7 @@ export interface CommandOptions {
   argv?: string[];
   parent?: string | null;
   detached?: boolean;
+  settings?: ServiceSettings;
+  /** Do nothing unless the registered PID is still this one. */
+  expectedPid?: number;
 }

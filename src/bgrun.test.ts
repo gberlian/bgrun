@@ -1,3 +1,4 @@
+import { getGuardStatus, stopGuard } from "./guard-service";
 /**
  * bgrun core utility tests
  *
@@ -13,7 +14,6 @@ import {
   getDeclaredPort,
   calculateRuntime,
   buildManagedProcessEnv,
-  getWatcherProcessName,
 } from "./utils";
 import { parseConfigFile, loadConfigEnv } from "./config";
 import {
@@ -988,11 +988,10 @@ describe("CLI implicit command mode", () => {
 });
 
 describe("guard CLI toggles", () => {
-  test("enables and disables the per-process watcher", async () => {
+  test("turns the guard on and off for a service", async () => {
     const dir = `${process.cwd()}/tmp-guard-toggle-${Date.now()}`;
     const scriptPath = `${dir}/worker.ts`;
     const name = `guard-toggle-${Date.now()}`;
-    const watcherName = getWatcherProcessName(name);
 
     mkdirSync(dir, { recursive: true });
     await Bun.write(scriptPath, "setInterval(() => {}, 1000);\n");
@@ -1017,7 +1016,7 @@ describe("guard CLI toggles", () => {
       proc = getProcess(name);
       expect(proc).toBeDefined();
       expect(proc?.env ?? "").toContain('"BGR_KEEP_ALIVE":"true"');
-      expect(getProcess(watcherName)).toBeDefined();
+      expect(getGuardStatus().running).toBe(true);
 
       await handleGuardToggle(name, false);
 
@@ -1026,16 +1025,8 @@ describe("guard CLI toggles", () => {
       proc = getProcess(name);
       expect(proc).toBeDefined();
       expect(proc?.env ?? "").not.toContain('"BGR_KEEP_ALIVE":"true"');
-      expect(getProcess(watcherName)).toBeNull();
     } finally {
-      const watcherProc = getProcess(watcherName);
-      if (watcherProc) {
-        try {
-          await terminateProcess(watcherProc.pid, true);
-        } catch {}
-        removeProcessByName(watcherName);
-      }
-
+      await stopGuard();
       const proc = getProcess(name);
       if (proc) {
         try {

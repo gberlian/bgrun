@@ -3,6 +3,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -27,10 +28,10 @@ function hash(value: string): string {
   return createHash("sha256").update(value).digest("hex").slice(0, 24);
 }
 
-function processLockPath(name: string): string {
+export function getProcessLockPath(name: string): string {
   const runtime = getActiveBgrunRuntime();
   const dir = join(runtime.home, "locks", hash(runtime.key));
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   return join(dir, `${hash(name)}.lock`);
 }
 
@@ -62,8 +63,21 @@ function readOwner(path: string): ProcessLockOwner | null {
   }
 }
 
-function ownerStillActive(owner: ProcessLockOwner | null): boolean {
-  if (!owner) return true;
+export function getProcessLockOwner(name: string): ProcessLockOwner | null {
+  return readOwner(getProcessLockPath(name));
+}
+
+/** An unreadable lock is being written right now, or was cut off by a power loss. */
+function isBeingWritten(path: string): boolean {
+  try {
+    return Date.now() - statSync(path).mtimeMs < 10_000;
+  } catch {
+    return false;
+  }
+}
+
+function ownerStillActive(owner: ProcessLockOwner | null, path: string): boolean {
+  if (!owner) return isBeingWritten(path);
   if (!isPidAlive(owner.pid)) return false;
   if (!owner.birth) return true;
   const currentBirth = getProcessBirthId(owner.pid);
@@ -88,7 +102,7 @@ export function acquireProcessOperationLock(name: string): () => void {
     throw new Error(`Process '${name}' operation is already in progress`);
   }
 
-  const path = processLockPath(name);
+  const path = getProcessLockPath(name);
   const owner: ProcessLockOwner = {
     token: randomUUID(),
     pid: process.pid,
@@ -107,7 +121,7 @@ export function acquireProcessOperationLock(name: string): () => void {
     } catch (error: any) {
       if (error?.code !== "EEXIST") throw error;
       const existing = readOwner(path);
-      if (ownerStillActive(existing)) {
+      if (ownerStillActive(existing, path)) {
         throw new Error(`Process '${name}' operation is already in progress`);
       }
       try {
@@ -134,14 +148,31 @@ export function acquireProcessOperationLock(name: string): () => void {
   };
 }
 
+/** Wait for an operation of another bgrun process, such as a restart by the guard, to finish. */
+export async function waitForProcessOperationLock(
+  name: string,
+  timeoutMs = 30_000,
+): Promise<() => void> {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    try {
+      return acquireProcessOperationLock(name);
+    } catch (error) {
+      const own = processLocks.has(`${getActiveBgrunRuntime().key}:${name}`);
+      if (own || Date.now() >= deadline || !isProcessOperationLocked(name)) throw error;
+      await Bun.sleep(100);
+    }
+  }
+}
+
 export function isProcessOperationLocked(name: string): boolean {
   const runtime = getActiveBgrunRuntime();
   const key = `${runtime.key}:${name}`;
   if (processLocks.has(key)) return true;
-  const path = processLockPath(name);
+  const path = getProcessLockPath(name);
   const owner = readOwner(path);
   if (!owner) return false;
-  if (ownerStillActive(owner)) return true;
+  if (ownerStillActive(owner, path)) return true;
   try {
     unlinkSync(path);
   } catch (error: any) {

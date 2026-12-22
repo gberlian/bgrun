@@ -1,4 +1,6 @@
+import { waitForProcessOperationLock } from "../operation-locks";
 import {
+  addHistoryEntry,
   clearProcessOwnership,
   getProcess,
   removeProcessByName,
@@ -6,10 +8,15 @@ import {
   getAllProcesses,
   removeAllProcesses,
 } from "../db";
-import { inspectManagedProcess, terminateProcess } from "../platform";
+import {
+  getOtherRegisteredPids,
+  inspectManagedProcess,
+  terminateProcess,
+} from "../platform";
+import { endLeftovers } from "../process-tree";
+import { stopTimeoutOf } from "../service-settings";
 import {
   parseEnvString,
-  acquireProcessOperationLock,
   getWatchedProcessName,
   isInternalProcessName,
 } from "../utils";
@@ -48,7 +55,7 @@ function clearKnownOwnership(
 }
 
 export async function deleteProcess(name: string): Promise<void> {
-  const release = acquireProcessOperationLock(name);
+  const release = await waitForProcessOperationLock(name);
   try {
     const proc = getProcess(name);
     if (!proc) throw new Error(`No process found named '${name}'`);
@@ -60,7 +67,12 @@ export async function deleteProcess(name: string): Promise<void> {
       );
     }
     if (inspection === "alive") {
-      await terminateProcess(proc.pid, false, proc.start_identity || undefined);
+      await terminateProcess(
+        proc.pid,
+        false,
+        proc.start_identity || undefined,
+        stopTimeoutOf(parseEnvString(proc.env)),
+      );
     }
 
     if (!isInternalProcessName(name)) {
@@ -103,6 +115,8 @@ export async function handleClean() {
   for (const proc of processes) {
     const inspection = await inspectForDestructiveOperation(proc);
     if (inspection === "alive" || inspection === "unknown") continue;
+    // A crashed service waiting for the guard is not stopped.
+    if (proc.pid > 0 && parseEnvString(proc.env).BGR_KEEP_ALIVE === "true") continue;
 
     const watched = getWatchedProcessName(proc.name);
     removeProcess(proc.pid);
@@ -143,7 +157,7 @@ export async function stopProcess(
   }
   seen.add(name);
 
-  const release = acquireProcessOperationLock(name);
+  const release = await waitForProcessOperationLock(name);
   try {
     const proc = getProcess(name);
     if (!proc) throw new Error(`No process found named '${name}'`);
@@ -157,6 +171,7 @@ export async function stopProcess(
 
     const inspection = await inspectForDestructiveOperation(proc);
     if (inspection === "dead" || inspection === "mismatch") {
+      await endLeftovers(name, proc.pid, await getOtherRegisteredPids(proc.pid));
       clearKnownOwnership(proc);
       return { name, alreadyStopped: true, stoppedChildren };
     }
@@ -166,8 +181,14 @@ export async function stopProcess(
       );
     }
 
-    await terminateProcess(proc.pid, false, proc.start_identity || undefined);
+    await terminateProcess(
+        proc.pid,
+        false,
+        proc.start_identity || undefined,
+        stopTimeoutOf(parseEnvString(proc.env)),
+      );
     clearKnownOwnership(proc);
+    addHistoryEntry(name, "stop", proc.pid);
     return { name, alreadyStopped: false, stoppedChildren };
   } finally {
     release();

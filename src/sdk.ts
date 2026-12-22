@@ -1,5 +1,16 @@
 import { join, resolve } from "node:path";
-import { replaceProcess } from "./db";
+import { getProcessHistory, replaceProcess, updateProcessEnv } from "./db";
+import { bootStatus, installBoot, removeBoot, type BootStatus } from "./boot";
+import { parseMemoryLimitMb } from "./guard-policy";
+import { ensureGuard, getGuardStatus } from "./guard-service";
+import { createRpcClient, type RemoteOptions } from "./rpc";
+import {
+  applySettings,
+  stopTimeoutOf,
+  toServiceSettings,
+  type ServiceOptions,
+} from "./service-settings";
+import { syncProcessWatcher } from "./watcher";
 import { getProcessBirthId } from "./process-identity";
 import { isProcessRunning } from "./platform";
 import { getCurrentProcesses, getProcess, type Process } from "./db";
@@ -17,7 +28,7 @@ import {
   type ResourceSnapshotOptions,
   type ResourceSnapshotRow,
 } from "./resource-monitor";
-import { isInternalProcessName, parseEnvString } from "./utils";
+import { isInternalProcessName, parseEnvString, stringifyEnvString } from "./utils";
 import {
   configureDefaultBgrunRuntime,
   getDefaultBgrunRuntime,
@@ -27,17 +38,16 @@ import {
   type ResolvedBgrunRuntime,
 } from "./runtime-context";
 
-export interface BgrunOptions extends BgrunRuntimeOptions {}
+/** With host or user, every call runs on that machine or as that user. */
+export interface BgrunOptions extends BgrunRuntimeOptions, RemoteOptions {}
 
-export interface StartOptions {
+export interface StartOptions extends ServiceOptions {
   name: string;
   command: string;
   cwd?: string;
   env?: Record<string, string>;
   config?: string;
   fetch?: boolean;
-  /** Ownership group; kept across restarts, filters list({group}). */
-  group?: string;
   logsDir?: string;
   stdout?: string;
   stderr?: string;
@@ -48,14 +58,12 @@ export interface StartOptions {
   detached?: boolean;
 }
 
-export interface RestartOptions {
+export interface RestartOptions extends ServiceOptions {
   command?: string;
   cwd?: string;
   env?: Record<string, string>;
   config?: string;
   fetch?: boolean;
-  /** Ownership group; kept across restarts. */
-  group?: string;
   logsDir?: string;
   stdout?: string;
   stderr?: string;
@@ -103,6 +111,17 @@ export interface ManagedProcess {
   stderrPath: string;
   group: string | null;
   parent: string | null;
+  guarded: boolean;
+  memoryLimitMb: number | null;
+  stopTimeoutMs: number;
+  envFile: string | null;
+}
+
+export interface HistoryEntry {
+  at: string;
+  event: string;
+  pid: number | null;
+  details: Record<string, unknown>;
 }
 
 export interface Bgrun {
@@ -120,6 +139,13 @@ export interface Bgrun {
   hostMemory(): Promise<HostMemorySnapshot>;
   /** Register an already-running process without restarting it. If command is given it must appear in the process command line. */
   adopt(options: AdoptOptions): Promise<ManagedProcess>;
+  /** Newest first: starts, restarts by the guard with their reason, guard changes. */
+  history(name: string, options?: { limit?: number }): Promise<HistoryEntry[]>;
+  guardStatus(): Promise<{ running: boolean; pid: number | null }>;
+  /** The one operating system entry that brings the guard back after a reboot or if it dies. */
+  bootStatus(): Promise<BootStatus>;
+  installBoot(): Promise<BootStatus>;
+  removeBoot(): Promise<BootStatus>;
 }
 
 export interface BgrunSingleton extends Bgrun {
@@ -135,7 +161,8 @@ function commandOptions(
     name,
     command: options.command,
     directory: options.cwd,
-    env: options.group ? { ...(options.env ?? {}), BGR_GROUP: options.group } : options.env,
+    env: options.env,
+    settings: toServiceSettings(options),
     configPath: options.config,
     fetch: options.fetch,
     logsDir: options.logsDir,
@@ -193,6 +220,10 @@ class BgrunClient implements Bgrun {
         stderrPath: proc.stderr_path,
         group: env.BGR_GROUP || null,
         parent: env.BGR_PARENT_NAME || env.BGRUN_PARENT_NAME || null,
+        guarded: env.BGR_KEEP_ALIVE === "true",
+        memoryLimitMb: parseMemoryLimitMb(env) || null,
+        stopTimeoutMs: stopTimeoutOf(env),
+        envFile: env.BGR_ENV_FILE || null,
       };
     });
   }
@@ -216,7 +247,18 @@ class BgrunClient implements Bgrun {
         current.status === "running" &&
         definitionMatches(existing, options)
       ) {
-        return current;
+        const env = parseEnvString(existing.env);
+        const settings = toServiceSettings(options);
+        const changed = Object.keys(settings).filter(
+          (key) => (env[key] ?? null) !== settings[key],
+        );
+        // Only a new env file needs a restart; bgrun reads the other settings itself.
+        if (!changed.includes("BGR_ENV_FILE")) {
+          const next = applySettings(env, settings);
+          if (changed.length) updateProcessEnv(options.name, stringifyEnvString(next));
+          await syncProcessWatcher(options.name, next);
+          return this.describe(getProcess(options.name)!);
+        }
       }
 
       const result = await runProcess(
@@ -312,6 +354,37 @@ class BgrunClient implements Bgrun {
     });
   }
 
+  async history(name: string, options: { limit?: number } = {}): Promise<HistoryEntry[]> {
+    return this.run(async () =>
+      getProcessHistory(name, options.limit ?? 50).map((row) => ({
+        at: row.timestamp,
+        event: row.event,
+        pid: row.pid ?? null,
+        details: JSON.parse(row.metadata || "{}"),
+      })),
+    );
+  }
+
+  async guardStatus() {
+    return this.run(async () => getGuardStatus());
+  }
+
+  async bootStatus(): Promise<BootStatus> {
+    return this.run(async () => bootStatus());
+  }
+
+  async installBoot(): Promise<BootStatus> {
+    return this.run(async () => {
+      const status = installBoot();
+      await ensureGuard();
+      return status;
+    });
+  }
+
+  async removeBoot(): Promise<BootStatus> {
+    return this.run(async () => removeBoot());
+  }
+
   async hostMemory(): Promise<HostMemorySnapshot> {
     return this.run(() => sampleHostMemory());
   }
@@ -324,6 +397,10 @@ class BgrunClient implements Bgrun {
 }
 
 export function createBgrun(options: BgrunOptions = {}): Bgrun {
+  if (options.host || options.user) {
+    if (options.db) throw new Error("db cannot be combined with host or user; use home");
+    return createRpcClient(options);
+  }
   return new BgrunClient(resolveBgrunRuntime(options));
 }
 
@@ -333,6 +410,8 @@ export function configureDefaultBgrun(options: BgrunOptions): void {
   if (defaultInstance) {
     throw new Error("Default bgrun instance has already been initialized");
   }
+  if (options.host || options.user)
+    throw new Error("Use createBgrun({ host, user }) for another machine or user");
   configureDefaultBgrunRuntime(options);
 }
 

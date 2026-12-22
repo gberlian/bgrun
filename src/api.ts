@@ -6,9 +6,11 @@
  */
 
 export type {
+  AdoptOptions,
   Bgrun,
   BgrunOptions,
   BgrunSingleton,
+  HistoryEntry,
   ListOptions,
   LogOptions,
   ManagedProcess,
@@ -34,6 +36,9 @@ export {
   stop,
 } from "./sdk";
 
+export type { BootStatus } from "./boot";
+export type { ServiceOptions } from "./service-settings";
+export { ensureGuard, getGuardStatus, stopGuard } from "./guard-service";
 export type { HostMemorySnapshot, MemoryPressure, FieldStatus } from "./host-memory";
 export { sampleHostMemory } from "./host-memory";
 export type { Process, History } from "./db";

@@ -55,7 +55,13 @@ import chalk from "chalk";
 import { join } from "path";
 import { sleep } from "bun";
 import { getProcessBirthId } from "./process-identity";
-import { startProcessWatcher } from "./watcher";
+import { bootStatus, installBoot, removeBoot } from "./boot";
+import { forwardCommand } from "./forward";
+import { parseMemoryLimitMb } from "./guard-policy";
+import { ensureGuard, getGuardStatus, runGuard } from "./guard-service";
+import { serveRpc } from "./rpc";
+import { getDefaultBgrun } from "./sdk";
+import { toServiceSettings } from "./service-settings";
 import { configureDefaultBgrunRuntime } from "./runtime-context";
 import { resolveCliHome } from "./cli-home";
 import {
@@ -157,6 +163,10 @@ async function showHelp() {
       bunx bgrun --dashboard        Launch web dashboard (managed by bgrun)
       bunx bgrun [name] --guard     Enable crash watcher for a process
       bunx bgrun [name] --guard-off Disable crash watcher for a process
+      bunx bgrun [name] --history   Show starts and guard restarts with their reason
+      bunx bgrun boot install       Bring guarded services back after a reboot
+      bunx bgrun boot remove        Remove that boot entry
+      bunx bgrun boot status        Show the boot entry and the guard
       bunx bgrun --restart [name]   Restart a process
       bunx bgrun --restart-all      Restart ALL registered processes
       bunx bgrun --stop [name]      Stop a process (keep in registry)
@@ -179,6 +189,12 @@ async function showHelp() {
       --watch                Watch for file changes and auto-restart
       --hot                  Restart the managed process when files change
       --force                Force restart existing process
+      --env-file <path>      Private KEY=VALUE file; its values are never stored or shown
+      --memory-limit <size>  Restart above this size, such as 500m (turns the guard on)
+      --stop-timeout <s>     Seconds between the stop signal and a forced kill (default: 10)
+      --group <name>         Group for list and top filters
+      --host <ssh host>      Run this command on another machine over SSH
+      --user <name>          Run this command as another Linux user (needs root)
       --logs-dir <path>      Directory for derived stdout/stderr logs
       --fetch                Fetch latest git changes before running
       --json                 Output in JSON format
@@ -289,6 +305,11 @@ const cliArgOptions = {
   "kill-pid": { type: "string" as const },
   _serve: { type: "boolean" as const },
   "_watch-process": { type: "string" as const },
+  group: { type: "string" as const },
+  "env-file": { type: "string" as const },
+  "memory-limit": { type: "string" as const },
+  "stop-timeout": { type: "string" as const },
+  history: { type: "boolean" as const },
   port: { type: "string" as const },
 };
 
@@ -330,11 +351,59 @@ function wantsLogFollow(
   );
 }
 
+function serviceFlags(values: Record<string, unknown>) {
+  const limit = values["memory-limit"] as string | undefined;
+  const memoryLimitMb = limit ? parseMemoryLimitMb({ BGR_MEMORY_LIMIT: limit }) : undefined;
+  if (memoryLimitMb === 0) error("Use --memory-limit with a size such as 500m or 1g.");
+  const seconds = values["stop-timeout"] as string | undefined;
+  return {
+    settings: toServiceSettings({
+      group: values.group as string | undefined,
+      guard: values.guard ? true : undefined,
+      memoryLimitMb,
+      stopTimeoutMs: seconds === undefined ? undefined : Number(seconds) * 1000,
+      envFile: values["env-file"] as string | undefined,
+    }),
+  };
+}
+
+async function handleBoot(action = "status") {
+  if (!["install", "remove", "status"].includes(action))
+    error("Use: bgrun boot install | remove | status");
+  if (action === "install") {
+    installBoot();
+    await ensureGuard();
+  }
+  const status = action === "remove" ? removeBoot() : bootStatus();
+  const guard = getGuardStatus();
+  console.log(`boot entry  ${status.installed ? `installed (${status.kind})` : "not installed"}`);
+  if (status.installed) console.log(`            ${status.entry}`);
+  console.log(`guard       ${guard.running ? `running, pid ${guard.pid}` : "not running"}`);
+}
+
 // Re-running parseArgs logic properly
 async function run() {
   const rawArgs = Bun.argv.slice(2);
+  const forwarded = await forwardCommand(rawArgs);
+  if (forwarded !== null) process.exit(forwarded);
   const cliHome = await resolveCliHome(rawArgs);
   if (cliHome) configureDefaultBgrunRuntime({ home: cliHome });
+  if (rawArgs[0] === "--_guard") {
+    await runGuard();
+    process.exit(0);
+  }
+  if (rawArgs[0] === "--_ensure-guard") {
+    await ensureGuard();
+    process.exit(0);
+  }
+  if (rawArgs.at(-1) === "--_rpc") {
+    await serveRpc(getDefaultBgrun());
+    process.exit(0);
+  }
+  if (rawArgs[0] === "boot") {
+    await handleBoot(rawArgs[1]);
+    return;
+  }
   const isActionInvocation = (values: Record<string, unknown>) => {
     return Boolean(
       values.dashboard ||
@@ -367,6 +436,7 @@ async function run() {
       values.json ||
       values["json-full"] ||
       values.meta ||
+      values.history ||
       values.doctor ||
       values.filter,
     );
@@ -472,6 +542,7 @@ async function run() {
       dbPath: values.db as string | undefined,
       stdout: values.stdout as string | undefined,
       stderr: values.stderr as string | undefined,
+      ...serviceFlags(values),
     } as CommandOptions;
 
     if (watchLike) {
@@ -557,6 +628,7 @@ async function run() {
       dbPath: values.db as string | undefined,
       stdout: values.stdout as string | undefined,
       stderr: values.stderr as string | undefined,
+      ...serviceFlags(values),
     } as CommandOptions;
 
     if (watchLike) {
@@ -591,7 +663,7 @@ async function run() {
   if (values["_watch-process"]) {
     // Redirect console output to log files when running detached
     redirectConsoleToFiles();
-    await startProcessWatcher(String(values["_watch-process"]));
+    await ensureGuard();
     return;
   }
 
@@ -789,8 +861,11 @@ async function run() {
     return;
   }
 
-  if (values.guard || values["guard-off"]) {
-    await handleGuardToggle(positionals[0], Boolean(values.guard));
+  if ((values.guard && !values.command) || values["guard-off"]) {
+    await handleGuardToggle(
+      positionals[0] ?? (values.name as string | undefined),
+      Boolean(values.guard),
+    );
     return;
   }
 
@@ -937,6 +1012,13 @@ async function run() {
 
   const name = (values.name as string) || positionals[0];
 
+  if (values.history) {
+    if (!name) error("Please specify a process name to show history for.");
+    for (const row of await getDefaultBgrun().history(name, { limit: parsePositiveInt(values.lines) }))
+      console.log(`${row.at}  ${row.event}  ${row.pid ?? "-"}  ${JSON.stringify(row.details)}`);
+    return;
+  }
+
   // Delete
   if (values.delete) {
     // bgr --delete (bool)
@@ -1010,6 +1092,7 @@ async function run() {
         dbPath: values.db as string | undefined,
         stdout: values.stdout as string | undefined,
         stderr: values.stderr as string | undefined,
+        ...serviceFlags(values),
       },
       {
         showLogs: (values.logs as boolean) || false,
@@ -1058,6 +1141,7 @@ async function run() {
           dbPath: values.db as string | undefined,
           stdout: values.stdout as string | undefined,
           stderr: values.stderr as string | undefined,
+          ...serviceFlags(values),
         });
       } else {
         await showDetails(name);
@@ -1081,6 +1165,7 @@ async function run() {
         dbPath: values.db as string | undefined,
         stdout: values.stdout as string | undefined,
         stderr: (values.stderr as string) || undefined,
+        ...serviceFlags(values),
       });
     } else {
       await handleRun({
@@ -1098,6 +1183,7 @@ async function run() {
         dbPath: values.db as string | undefined,
         stdout: values.stdout as string | undefined,
         stderr: (values.stderr as string) || undefined,
+        ...serviceFlags(values),
       });
     }
   } else {

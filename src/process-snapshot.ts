@@ -1,4 +1,5 @@
 import { clearProcessOwnership, type Process } from "./db";
+import { parseEnvString } from "./env";
 import {
   inspectManagedProcess,
   isProcessRunning,
@@ -30,7 +31,9 @@ export async function inspectManagedProcessSnapshots(
       const running =
         inspection === "alive" ||
         (inspection === "unknown" && !proc.start_identity && proc.pid > 0);
-      if (!running && (inspection === "dead" || inspection === "mismatch")) {
+      // PID 0 means stopped on purpose, so a dead guarded service keeps its PID until the guard restarts it.
+      const guarded = parseEnvString(proc.env).BGR_KEEP_ALIVE === "true";
+      if (!running && !guarded && (inspection === "dead" || inspection === "mismatch")) {
         clearProcessOwnership(proc.name, { pid: proc.pid, startIdentity: proc.start_identity });
       }
       return running;

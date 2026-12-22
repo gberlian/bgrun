@@ -11,6 +11,7 @@ import {
 } from "../db";
 import {
   findManagedProcessPid,
+  getOtherRegisteredPids,
   inspectManagedProcess,
   isManagedProcessRunning,
   isProcessRunning,
@@ -24,6 +25,7 @@ import {
   buildManagedProcessEnv,
   acquireProcessOperationLock,
   isInternalProcessName,
+  parseEnvString,
   stringifyEnvString,
 } from "../utils";
 import { parseConfigFile } from "../config";
@@ -33,10 +35,25 @@ import { syncProcessWatcher } from "../watcher";
 import { getBgrHome, getDatabasePath, canonicalPath } from "../paths";
 import { readLogTail } from "../log-io";
 import { resolveInternalBgrunCommand } from "../internal-command";
-import { acquireCheckoutOperationLock } from "../operation-locks";
+import {
+  acquireCheckoutOperationLock,
+  waitForProcessOperationLock,
+} from "../operation-locks";
 import { ProcessMonitoringSetupError } from "../lifecycle-state";
 import { cleanupOwnedChild, type OwnedChild } from "../spawn-cleanup";
-import { resolveProcessEnvironment } from "../process-environment";
+import {
+  readEnvironmentSources,
+  resolveProcessEnvironment,
+  updateEnvironmentSources,
+} from "../process-environment";
+import { readPrivateEnvFile } from "../env-file";
+import { endLeftovers } from "../process-tree";
+import {
+  applySettings,
+  cleanEnvironment,
+  pickSettings,
+  stopTimeoutOf,
+} from "../service-settings";
 
 export { resolveInternalBgrunCommand } from "../internal-command";
 
@@ -142,9 +159,16 @@ export async function runProcess(
     );
   }
 
-  const release = acquireProcessOperationLock(name);
+  const release =
+    options.expectedPid === undefined
+      ? await waitForProcessOperationLock(name)
+      : acquireProcessOperationLock(name);
   try {
     let existing = getProcess(name);
+    if (options.expectedPid !== undefined && existing?.pid !== options.expectedPid) {
+      if (!existing) throw new Error(`No process found named '${name}'`);
+      return { process: existing, restarted: false };
+    }
     const directory = resolve(
       options.directory || existing?.workdir || process.cwd(),
     );
@@ -196,12 +220,29 @@ export async function runProcess(
       }
     }
 
-    const { env, sources } = resolveProcessEnvironment(
+    // A new env replaces the old one, but not bgrun's own settings of the service.
+    const kept = existing && options.env ? readEnvironmentSources(existing) : null;
+    let { env, sources } = resolveProcessEnvironment(
       existing,
       configEnv,
-      options.env,
+      kept
+        ? { ...pickSettings({ ...kept.legacy, ...kept.overrides }), ...options.env }
+        : options.env,
       defaults,
     );
+    if (options.settings && Object.keys(options.settings).length) {
+      const next = applySettings(env, options.settings);
+      sources = JSON.parse(
+        updateEnvironmentSources(
+          { env: stringifyEnvString(env), env_sources: JSON.stringify(sources) },
+          next,
+        ),
+      );
+      env = next;
+    }
+    const privateEnv = env.BGR_ENV_FILE
+      ? readPrivateEnvFile(resolve(directory, env.BGR_ENV_FILE))
+      : {};
     if (options.detached || options.parent === null) {
       delete env.BGR_PARENT_NAME;
       delete env.BGRUN_PARENT_NAME;
@@ -345,15 +386,27 @@ export async function runProcess(
             existing!.pid,
             false,
             existing!.start_identity || undefined,
+            stopTimeoutOf(parseEnvString(existing!.env)),
           );
         }
+      } else if (existing) {
+        await endLeftovers(
+          name,
+          existing.pid,
+          await getOtherRegisteredPids(existing.pid),
+          stopTimeoutOf(parseEnvString(existing.env)),
+        );
       }
 
       const spawnedChild = (await spawnProcess(
         spawnArgs,
         {
           cwd: directory,
-          env: buildManagedProcessEnv(Bun.env, env, sources.removed),
+          env: buildManagedProcessEnv(
+            env.BGR_KEEP_ALIVE === "true" ? cleanEnvironment() : Bun.env,
+            { ...privateEnv, ...env },
+            sources.removed,
+          ),
           stdin: "ignore",
           stdout: outFd,
           stderr: errFd,

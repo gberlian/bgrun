@@ -1,3 +1,4 @@
+import { endProcessTree } from './process-tree';
 import { spawnProcess } from "./process-spawn";
 /**
  * Cross-platform utility functions for BGR
@@ -470,42 +471,6 @@ async function isDockerContainerRunning(command: string): Promise<boolean> {
   }
 }
 
-/**
- * Get child process PIDs (for termination)
- */
-async function getChildPids(pid: number): Promise<number[]> {
-  try {
-    if (isWindows()) {
-      const result = await psExec(
-        `Get-CimInstance Win32_Process -Filter 'ParentProcessId=${pid}' | Select-Object -ExpandProperty ProcessId`,
-        3000,
-      );
-      return result
-        .split("\n")
-        .map((line) => parseInt(line.trim()))
-        .filter((n) => !isNaN(n) && n > 0);
-    } else {
-      const out = await $`ps -A -o pid= -o ppid=`.nothrow().quiet().text();
-      const kids = new Map<number, number[]>();
-      for (const line of out.split("\n")) {
-        const [c, par] = line.trim().split(/\s+/).map(Number);
-        if (!c || !par) continue;
-        kids.set(par, [...(kids.get(par) ?? []), c]);
-      }
-      const all: number[] = [];
-      const queue = [...(kids.get(pid) ?? [])];
-      while (queue.length) {
-        const c = queue.shift()!;
-        all.push(c);
-        queue.push(...(kids.get(c) ?? []));
-      }
-      return all.reverse();
-    }
-  } catch {
-    return [];
-  }
-}
-
 export function selectTerminableDescendants(
   rootPid: number,
   parentByPid: ReadonlyMap<number, number>,
@@ -530,7 +495,7 @@ export function selectTerminableDescendants(
   return selected;
 }
 
-async function getOtherRegisteredPids(targetPid: number): Promise<Set<number>> {
+export async function getOtherRegisteredPids(targetPid: number): Promise<Set<number>> {
   try {
     const { getAllProcesses } = await import("./db");
     return new Set(
@@ -612,6 +577,7 @@ export async function terminateProcess(
   pid: number,
   force: boolean = false,
   startIdentity?: string,
+  timeoutMs?: number,
 ): Promise<void> {
   if (!Number.isInteger(pid) || pid <= 0) return;
   if (startIdentity) {
@@ -640,15 +606,10 @@ export async function terminateProcess(
     }
     await processOutput(["taskkill", "/F", "/PID", String(pid)]);
   } else {
-    const children = (await getChildPids(pid)).filter(
-      (childPid) => !protectedPids.has(childPid),
-    );
-    const signal = force ? "KILL" : "TERM";
-
-    for (const childPid of children) {
-      await $`kill -${signal} ${childPid}`.nothrow().quiet();
-    }
-    await $`kill -${signal} ${pid}`.nothrow().quiet();
+    // TERM first, KILL after timeoutMs; other bgrun services in the tree are left alone.
+    await endProcessTree(pid, protectedPids, { force, timeoutMs });
+    clearProcessRunningCache(pid);
+    return;
   }
 
   await Bun.sleep(force ? 150 : 500);
