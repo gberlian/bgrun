@@ -26,6 +26,22 @@
 
 ![[../../src/boot.ts#removeBoot]]
 
+An account that root manages has its entry in root's crontab:
+
+![[../../src/accounts.ts#accountBoot]]
+
+![[../../src/accounts.ts#leaveCronGroup]]
+
 ## Log rotation
 
 ![[../../src/log-rotation.ts#rotateLogFile]]
+
+![[../../src/log-times.ts#archiveLogStart]]
+
+![[../../src/log-times.ts#pruneArchives]]
+
+## Time of each log line
+
+![[../../src/log-times.ts#noteLogGrowth]]
+
+![[../../src/log-times.ts#readTimedLog]]

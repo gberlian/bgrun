@@ -1,6 +1,7 @@
 import { getProcess } from "../db";
 import { error } from "../logger";
 import { readFileTail } from "../platform";
+import { readTimedLog } from "../log-times";
 import chalk from "chalk";
 import * as fs from "fs";
 
@@ -11,6 +12,10 @@ export type ShowLogsOptions = {
   follow?: boolean;
   /** Poll interval for follow mode. Defaults to 250ms. */
   pollMs?: number;
+  /** Put the UTC time before every line. */
+  times?: boolean;
+  /** With times: only lines written since then, in milliseconds since 1970. */
+  since?: number;
 };
 
 type FollowTarget = {
@@ -18,6 +23,7 @@ type FollowTarget = {
   label: string;
   color: (value: string) => string;
   prefix: boolean;
+  times?: boolean;
 };
 
 function outputHeader(
@@ -52,6 +58,10 @@ function readRange(path: string, start: number, end: number): string {
 
 function writeFollowChunk(target: FollowTarget, chunk: string) {
   if (!chunk) return;
+  if (target.times) {
+    const now = `${new Date().toISOString().slice(0, 19)}Z `;
+    chunk = chunk.replace(/^(?=[^\n])/gm, now);
+  }
 
   // Prefix each complete line when following both stdout and stderr so the
   // interleaved stream stays readable. Preserve partial text best-effort.
@@ -119,6 +129,7 @@ async function printInitialLog(
   path: string,
   emptyMessage: string,
   lines: number | undefined,
+  options: ShowLogsOptions,
 ) {
   if (!fs.existsSync(path)) {
     console.log(chalk.gray("(log file not found)"));
@@ -126,7 +137,9 @@ async function printInitialLog(
   }
 
   try {
-    const output = await readFileTail(path, lines);
+    const output = options.times
+      ? readTimedLog(path, { lines, since: options.since })
+      : await readFileTail(path, lines);
     console.log(output || chalk.gray(emptyMessage));
   } catch (err) {
     console.log(chalk.red(`Error reading log: ${err}`));
@@ -146,16 +159,17 @@ export async function showLogs(
   }
 
   const follow = options.follow === true;
-  const initialLines = follow && !lines ? 100 : lines;
+  const initialLines = follow && !lines && options.since === undefined ? 100 : lines;
   const targets: FollowTarget[] = [];
 
   if (logType === "both" || logType === "stdout") {
     outputHeader("Stdout", name, chalk.green.bold);
-    await printInitialLog(proc.stdout_path, "(no output)", initialLines);
+    await printInitialLog(proc.stdout_path, "(no output)", initialLines, options);
 
     if (follow) {
       targets.push({
         path: proc.stdout_path,
+        times: options.times,
         label: "Stdout",
         color: chalk.green,
         prefix: logType === "both",
@@ -167,11 +181,12 @@ export async function showLogs(
 
   if (logType === "both" || logType === "stderr") {
     outputHeader("Stderr", name, chalk.red.bold);
-    await printInitialLog(proc.stderr_path, "(no errors)", initialLines);
+    await printInitialLog(proc.stderr_path, "(no errors)", initialLines, options);
 
     if (follow) {
       targets.push({
         path: proc.stderr_path,
+        times: options.times,
         label: "Stderr",
         color: chalk.red,
         prefix: logType === "both",

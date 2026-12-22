@@ -7,13 +7,14 @@
  * 3. Periodic rotation check — runs on an interval in the dashboard
  */
 
-import { closeSync, openSync, readSync, statSync, writeFileSync } from "fs";
+import { statSync, writeFileSync } from "fs";
+import { archiveLogStart, pruneArchives, readMarks, readPart, writeMarks } from "./log-times";
 
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 const DEFAULT_KEEP_LINES = 5000; // Keep last 5000 lines on rotation
 const DEFAULT_CHECK_INTERVAL_MS = 60_000; // Check every 60s
 
-/** When a log exceeds maxBytes, keep its last lines: at most keepLines and half of maxBytes. */
+/** When a log exceeds maxBytes, keep its last lines: at most keepLines and half of maxBytes. The rest is archived. */
 export function rotateLogFile(
   filePath: string,
   maxBytes: number = DEFAULT_MAX_BYTES,
@@ -23,21 +24,30 @@ export function rotateLogFile(
     const { size } = statSync(filePath);
     if (size <= maxBytes) return false;
     // Read only the part that is kept, however large the file has grown.
-    const tail = Buffer.alloc(Math.floor(maxBytes / 2));
-    const fd = openSync(filePath, "r");
-    try {
-      readSync(fd, tail, 0, tail.length, size - tail.length);
-    } finally {
-      closeSync(fd);
+    const tail = readPart(filePath, size - Math.floor(maxBytes / 2), size);
+    const first = tail.indexOf(10) + 1;
+    let cut = tail.length;
+    for (let n = 0; n < keepLines; n++) {
+      const newline = cut - 2 > first ? tail.lastIndexOf(10, cut - 2) : -1;
+      cut = Math.max(first, newline + 1);
+      if (cut === first) break;
     }
-    const text = tail.toString("utf8");
-    const kept = text
-      .slice(text.indexOf("\n") + 1)
-      .split("\n")
-      .slice(-keepLines - 1);
-    const header = `--- [bgrun] Log rotated at ${new Date().toISOString()} (was ${formatBytes(size)}) ---\n`;
+    const kept = tail.subarray(cut);
+    const start = size - kept.length;
+    try {
+      archiveLogStart(filePath, start);
+    } catch (error) {
+      // A full disk must not keep the log from being cut.
+      console.error(`Cannot archive '${filePath}': ${error}`);
+    }
+    const marks = readMarks(filePath).filter((mark) => mark.offset > start);
+    const header = Buffer.from(`--- [bgrun] Log rotated at ${new Date().toISOString()} (was ${formatBytes(size)}) ---\n`);
     // The service keeps appending to the same file, so it is rewritten in place.
-    writeFileSync(filePath, header + kept.join("\n"));
+    writeFileSync(filePath, Buffer.concat([header, kept]));
+    writeMarks(filePath, [
+      { offset: header.length, at: Date.now(), late: false },
+      ...marks.map((mark) => ({ ...mark, offset: mark.offset - start + header.length })),
+    ]);
     return true;
   } catch {
     return false;
@@ -64,12 +74,14 @@ export function rotateAllLogs(
       if (rotateLogFile(proc.stdout_path, maxBytes, keepLines)) {
         rotated.push(`${proc.name}/stdout`);
       }
+      pruneArchives(proc.stdout_path);
     }
     if (proc.stderr_path) {
       checked++;
       if (rotateLogFile(proc.stderr_path, maxBytes, keepLines)) {
         rotated.push(`${proc.name}/stderr`);
       }
+      pruneArchives(proc.stderr_path);
     }
   }
 

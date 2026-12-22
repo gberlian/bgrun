@@ -22,6 +22,7 @@ import {
 } from "../utils";
 import { announce, error } from "../logger";
 import * as fs from "fs";
+import { removeLog } from "../log-times";
 import { stopProcessWatcher } from "../watcher";
 
 const BGR_PARENT_NAME_ENV = "BGR_PARENT_NAME";
@@ -73,6 +74,10 @@ export async function deleteProcess(name: string): Promise<void> {
         proc.start_identity || undefined,
         stopTimeoutOf(parseEnvString(proc.env)),
       );
+    } else {
+      const env = parseEnvString(proc.env);
+      const others = await getOtherRegisteredPids(proc.pid);
+      await endLeftovers(name, proc.pid, others, stopTimeoutOf(env), env.BGR_ADOPTED, env.BGR_RUN_ID);
     }
 
     if (!isInternalProcessName(name)) {
@@ -82,7 +87,7 @@ export async function deleteProcess(name: string): Promise<void> {
     for (const path of [proc.stdout_path, proc.stderr_path]) {
       if (!fs.existsSync(path)) continue;
       try {
-        fs.unlinkSync(path);
+        removeLog(path);
       } catch {}
     }
 
@@ -126,7 +131,7 @@ export async function handleClean() {
     for (const path of [proc.stdout_path, proc.stderr_path]) {
       if (!fs.existsSync(path)) continue;
       try {
-        fs.unlinkSync(path);
+        removeLog(path);
         deletedLogs++;
       } catch {}
     }
@@ -178,6 +183,7 @@ export async function stopProcess(
         await getOtherRegisteredPids(proc.pid),
         stopTimeoutOf(env),
         env.BGR_ADOPTED,
+        env.BGR_RUN_ID,
       );
       clearKnownOwnership(proc);
       return { name, alreadyStopped: true, stoppedChildren };
@@ -248,7 +254,7 @@ export async function handleDeleteAll() {
     for (const path of [proc.stdout_path, proc.stderr_path]) {
       if (!fs.existsSync(path)) continue;
       try {
-        fs.unlinkSync(path);
+        removeLog(path);
       } catch {}
     }
   }

@@ -570,6 +570,7 @@ interface Bgrun {
   installBoot(): Promise<BootStatus>
   bootStatus(): Promise<BootStatus>
   removeBoot(): Promise<BootStatus>
+  job(options: JobOptions): Promise<JobResult>
 }
 ```
 
@@ -588,7 +589,7 @@ await b.list({ group: "project-1" });                            // only that gr
 await b.stop("api");                                           // ends the whole process tree
 ```
 
-`start`, `ensure` and `restart` also take `guard`, `memoryLimitMb`, `stopTimeoutMs` (default 10 000) and `envFile`. They are kept across restarts.
+`start`, `ensure` and `restart` also take `guard`, `memoryLimitMb`, `cpuLimit`, `processLimit`, `sandbox: { writable, hide }`, `umask`, `afterStart`, `everySeconds`, `runTimeoutSeconds`, `stopTimeoutMs` (default 10 000) and `envFile`. They are kept across restarts.
 
 A start that dies right away throws an error with the exit code and the last stderr lines. Output and error logs are appended and kept across restarts.
 
@@ -729,6 +730,8 @@ bgrun includes automatic log rotation to prevent unbounded log file growth:
 - **Size-based rotation**: a file above 10 MB keeps its newest lines, at most 5000 lines and 5 MB
 - **Automatic checks**: every 60 seconds by the guard or the dashboard, whichever runs
 - **Rotation header**: rotated files start with a timestamp
+- **History**: the part that is cut off is kept compressed for 7 days, at most 200 MB per log
+- **Times**: `bgrun api --logs --times` shows the UTC time of every line, `--since 2h` also reads the history. The guard records them to about 2 seconds; `≤` marks a line written before that time while no guard was watching
 - **Manual rotation**: through the dashboard API
 
 ```bash
@@ -755,7 +758,7 @@ One guard process per bgrun home checks all guarded services every 2 seconds.
 | Event | What the guard does |
 |---|---|
 | Crash | Restarts it; repeated crashes wait 1 s, 2 s, 4 s … up to 5 minutes. Two stable minutes reset the delay |
-| Memory above `--memory-limit` | Restarts it after three checks in a row and records the measured memory. It is a check every 2 seconds, not a hard cap |
+| Memory above `--memory-limit` | Starts it again after Linux ended it at the limit. Where Linux does not [enforce the limit](#limits-and-isolation), restarts it after three high readings, 2 seconds apart |
 | `bgrun --stop` | Leaves it stopped, also after a reboot |
 | The guard itself dies | Services keep running; the [boot entry](#start-at-boot) starts the guard again within a minute |
 
@@ -773,7 +776,7 @@ bgrun boot remove
 
 | System | Entry |
 |---|---|
-| Linux | one crontab line of the current user |
+| Linux | one crontab line of the current user; with `--user`, one line per account in root's crontab |
 | macOS | one launchd agent, active while the user is logged in |
 
 The entry runs every minute and exits at once while the guard runs. After a reboot, or when the guard was killed, it starts the guard, which starts every guarded service that was not stopped on purpose.
@@ -794,7 +797,51 @@ bgrun --user shop
 
 `--env-file` is a `KEY=VALUE` file that only its user can read (`chmod 600`). bgrun reads it at every start and stores its path, never its values.
 
-bgrun does not sandbox: file access is limited by the user's permissions, not by rules such as systemd's `ProtectSystem` or `PrivateTmp`.
+Install the boot entry as root with `--user`: the guard and its services then run outside cron's process group, so an app that runs out of memory cannot stop cron.
+
+`--all-users` lists the services of all accounts, or finds the one a command names:
+
+```bash
+bgrun --all-users
+bgrun --all-users --restart shop
+```
+
+---
+
+## Limits and isolation
+
+```bash
+bgrun --user shop --name shop --directory /opt/shop --command "bun server.ts" --guard \
+  --memory-limit 768m --cpu-limit 2.5 --process-limit 512 \
+  --read-only --writable /var/lib/shop --hide /srv/other --umask 0077 \
+  --after-start "/opt/shop/announce.sh"
+```
+
+| Option | Effect | Needs |
+|---|---|---|
+| `--memory-limit`, `--cpu-limit`, `--process-limit` | Enforced by Linux for the service and everything it starts | Linux, run as root with `--user` |
+| `--read-only` | Read-only system, private `/tmp`, `/var/tmp` and `/dev`, other processes hidden, no new privileges | Linux with bubblewrap (`bwrap`) |
+| `--writable <path>`, `--hide <path>` | Exceptions to `--read-only`; repeatable. The most specific path wins | as `--read-only` |
+| `--umask <mask>` | Permissions of new files | |
+| `--after-start <cmd>` | Runs after every start, with the same isolation, for at most 60 seconds. A failure goes to `--history` | |
+
+Without root, `--memory-limit` is measured by the guard; the CPU and process limits are refused.
+
+---
+
+## Jobs
+
+```bash
+# again 15 seconds after each run ended, so runs never overlap
+bgrun --name check --directory /opt/shop --command "/opt/shop/check.sh" --every 15 --run-timeout 60
+
+# once: shows the output, returns the exit code (124 after the time limit), leaves nothing running
+bgrun --user shop-test job --directory /opt/shop --run-timeout 900 --memory-limit 1g -- bun test
+```
+
+```typescript
+const { exitCode, timedOut, outOfMemory, stdout } = await b.job({ argv: ["bun", "test"], cwd: "/opt/shop", runTimeoutSeconds: 900 })
+```
 
 ---
 
@@ -810,6 +857,8 @@ bgrun --host root@server --user shop --stop shop
 ```
 
 ```typescript
+const all = createBgrun({ host: "root@server", allUsers: true })
+await all.list()              // every row has its user
 const shop = createBgrun({ host: "root@server", user: "shop" })
 await shop.list()
 await shop.restart("shop")
@@ -940,11 +989,18 @@ All state lives in `~/.bgr/`. To reset everything, delete this directory.
 | `--fetch` | Git pull before starting | `false` |
 | `--guard` / `--guard-off` | Turn automatic restart on or off | off |
 | `--env-file <path>` | Private `KEY=VALUE` file, never stored or shown | - |
-| `--memory-limit <size>` | Restart above this size, such as `500m`; turns the guard on | - |
+| `--memory-limit <size>` | Memory limit, such as `500m`; turns the guard on | - |
+| `--cpu-limit <cores>` / `--process-limit <n>` | Limits enforced by Linux | - |
+| `--read-only`, `--writable <path>`, `--hide <path>` | [Isolation](#limits-and-isolation) | - |
+| `--umask <mask>` | Permissions of new files | - |
+| `--after-start <cmd>` | Shell command after every start | - |
+| `--every <s>` / `--run-timeout <s>` | [Repeat](#jobs) a command; limit each run | - |
+| `job [options] -- <cmd>` | Run a command [once](#jobs) | - |
 | `--stop-timeout <s>` | Seconds between the stop signal and a forced kill | `10` |
 | `--group <name>` | Group for `--filter` | - |
 | `--history` | Starts and guard restarts of a service | - |
 | `--user <name>` | Run the command as another Linux user (needs root) | - |
+| `--all-users` | List the services of all accounts, or find one by name (needs root) | - |
 | `--host <ssh host>` | Run the command on another machine over SSH | - |
 | `boot install\|status\|remove` | Start guarded services at boot | - |
 | `--watch` | Auto-restart on file changes | `false` |
@@ -966,6 +1022,7 @@ All state lives in `~/.bgr/`. To reset everything, delete this directory.
 | `--log-stdout` | Show only stdout | `false` |
 | `--log-stderr` | Show only stderr | `false` |
 | `--lines <n>` | Number of log lines | All |
+| `--times` / `--since <time>` | Log lines with their UTC time; since `10m`, `2h`, `3d` or a date | - |
 | `--stop <name>` | Stop a process | - |
 | `--restart <name>` | Restart a process | - |
 | `--delete <name>` | Delete a process | - |

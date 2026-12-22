@@ -1,8 +1,7 @@
-import { existsSync } from 'node:fs';
-import { userInfo } from 'node:os';
-import { getInternalCliArgv } from './internal-command';
-
-const shellQuote = (value: string) => `'${value.split(`'`).join(`'"'"'`)}'`;
+import { accountBoot, createAccountsClient, isOtherUser, userArgv } from './accounts';
+import { printBootStatus, shellQuote } from './boot';
+import { formatProcessLine } from './commands/list';
+import { serveRpc } from './rpc';
 
 /** ssh with the caller's existing keys and config; never asks for a password. */
 export function sshArgv(host: string, argv: string[], tty = false): string[] {
@@ -18,34 +17,13 @@ export function sshArgv(host: string, argv: string[], tty = false): string[] {
   ];
 }
 
-/** This CLI as another user: a clean environment and that user's own bgrun home. Needs root. */
-export function userArgv(user: string, args: string[]): { argv: string[]; cwd?: string } {
-  const argv = getInternalCliArgv(args);
-  if (userInfo().username === user) return { argv };
-  if (process.platform !== 'linux') throw new Error('--user works on Linux only');
-  if (process.getuid!() !== 0) throw new Error(`Only root can run bgrun as '${user}'`);
-  if (user.startsWith('-')) throw new Error(`Invalid user '${user}'`);
-  const entry = Bun.spawnSync(['getent', 'passwd', user]).stdout.toString().trim().split(':');
-  const home = entry[5];
-  if (!home) throw new Error(`User '${user}' does not exist`);
-  const env = [
-    `HOME=${home}`,
-    `USER=${user}`,
-    `LOGNAME=${user}`,
-    'SHELL=/bin/sh',
-    'LANG=C.UTF-8',
-    'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-  ];
-  return {
-    argv: ['runuser', '-u', user, '--', 'env', '-i', ...env, ...argv],
-    cwd: existsSync(home) ? home : '/',
-  };
+function optionEnd(args: string[]): number {
+  const separator = args.indexOf('--');
+  return separator < 0 ? args.length : separator;
 }
 
 function takeOption(args: string[], name: string): string | undefined {
-  const separator = args.indexOf('--');
-  const end = separator < 0 ? args.length : separator;
-  for (let i = 0; i < end; i++) {
+  for (let i = 0; i < optionEnd(args); i++) {
     if (args[i] === name) {
       const value = args[i + 1];
       if (value === undefined || value.startsWith('-')) throw new Error(`${name} needs a value`);
@@ -56,19 +34,82 @@ function takeOption(args: string[], name: string): string | undefined {
   }
 }
 
-/** --host and --user: run the same command there. Returns null when neither was given. */
+function takeFlag(args: string[], name: string): boolean {
+  const at = args.indexOf(name);
+  if (at < 0 || at >= optionEnd(args)) return false;
+  args.splice(at, 1);
+  return true;
+}
+
+/** Signals reach the forwarded command, so a job is cleaned up when its caller is stopped. */
+async function passThrough(argv: string[], cwd?: string, stdin?: string): Promise<number> {
+  const child = Bun.spawn(argv, { cwd, stdio: [stdin === undefined ? 'inherit' : Buffer.from(stdin), 'inherit', 'inherit'] });
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal, () => child.kill(signal));
+  return child.exited;
+}
+
+async function runForUser(user: string, args: string[]): Promise<number> {
+  if (isOtherUser(user)) {
+    const rest = [...args];
+    const home = takeOption(rest, '--home');
+    if (rest[0] === 'boot') {
+      const { status, guard } = await accountBoot(user, rest[1] ?? 'status', home);
+      printBootStatus(status, guard);
+      return 0;
+    }
+    if (rest.at(-1) === '--_rpc') {
+      const request = await Bun.stdin.text();
+      const boot = async (action: string) => (await accountBoot(user, action, home)).status;
+      if (/^[{]"method":"(bootStatus|installBoot|removeBoot)"/.test(request)) {
+        await serveRpc(
+          { bootStatus: () => boot('status'), installBoot: () => boot('install'), removeBoot: () => boot('remove') } as any,
+          request,
+        );
+        return 0;
+      }
+      const { argv, cwd } = userArgv(user, args);
+      return passThrough(argv, cwd, request);
+    }
+  }
+  const { argv, cwd } = userArgv(user, args);
+  return passThrough(argv, cwd);
+}
+
+async function runForAllUsers(args: string[]): Promise<number> {
+  const client = createAccountsClient();
+  if (args.at(-1) === '--_rpc') {
+    await serveRpc(client);
+    return 0;
+  }
+  const rest = [...args];
+  const json = takeFlag(rest, '--json') || takeFlag(rest, '-j');
+  const group = takeOption(rest, '--filter');
+  const rows = await client.list({ group });
+  if (!rest.length || (rest.length === 1 && rest[0] === 'list')) {
+    if (json) console.log(JSON.stringify(rows, null, 2));
+    else if (!rows.length) console.log('no processes');
+    else
+      for (const row of rows)
+        console.log(`${row.user}  ${formatProcessLine({ ...row, state: row.status, startedAt: row.startedAt ?? '' })}`);
+    return 0;
+  }
+  const found = rows.filter((row) => rest.slice(0, optionEnd(rest)).includes(row.name));
+  if (found.length !== 1)
+    throw new Error(found.length ? `Several services match: ${found.map((row) => `${row.name} (${row.user})`).join(', ')}` : 'No service of any account has that name');
+  return runForUser(found[0]!.user, args);
+}
+
+/** --host, --user and --all-users: run the same command there. Returns null when none was given. */
 export async function forwardCommand(rawArgs: string[]): Promise<number | null> {
   const args = [...rawArgs];
   const host = takeOption(args, '--host');
   if (host) {
     const tty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
-    const command = process.env.BGRUN_REMOTE_COMMAND || 'bgrun';
-    return Bun.spawn(sshArgv(host, [command, ...args], tty), { stdio: ['inherit', 'inherit', 'inherit'] }).exited;
+    return passThrough(sshArgv(host, [process.env.BGRUN_REMOTE_COMMAND || 'bgrun', ...args], tty));
   }
+  const all = takeFlag(args, '--all-users');
   const user = takeOption(args, '--user');
-  if (!user) return null;
-  const target = userArgv(user, args);
-  return Bun.spawn(target.argv, { cwd: target.cwd, stdio: ['inherit', 'inherit', 'inherit'] }).exited;
+  if (all && user) throw new Error('Use --user or --all-users, not both');
+  if (all) return runForAllUsers(args);
+  return user ? runForUser(user, args) : null;
 }
-
-export const forwardCommandArgs = (user?: string) => (user ? ['--user', user] : []);

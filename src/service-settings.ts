@@ -1,4 +1,4 @@
-import { resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { getBgrHome, getDatabasePath } from './paths';
 import { DEFAULT_STOP_TIMEOUT_MS } from './process-tree';
 
@@ -13,6 +13,20 @@ export interface ServiceOptions {
   stopTimeoutMs?: number;
   /** Private KEY=VALUE file, read at every start. bgrun stores its path, never its values. null removes it. */
   envFile?: string | null;
+  /** Processor cores, such as 2.5. Enforced by Linux; needs root to place the account. null removes it. */
+  cpuLimit?: number | null;
+  /** Most processes and threads at once. Enforced by Linux, as cpuLimit. null removes it. */
+  processLimit?: number | null;
+  /** Read-only system, private /tmp and /dev, no new privileges, other processes hidden (Linux with bubblewrap). null removes it. */
+  sandbox?: { writable?: string[]; hide?: string[] } | null;
+  /** Such as 0077. null removes it. */
+  umask?: string | null;
+  /** Shell command run after every start. null removes it. */
+  afterStart?: string | null;
+  /** Run the command again this many seconds after it ended. Turns the guard on. null removes it. */
+  everySeconds?: number | null;
+  /** With everySeconds: end a run that takes longer. null removes it. */
+  runTimeoutSeconds?: number | null;
 }
 
 /** Settings bgrun keeps with a service even when its env is replaced. */
@@ -25,7 +39,33 @@ const SETTING_KEYS = [
   'BGR_STOP_TIMEOUT_MS',
   'BGR_ENV_FILE',
   'BGR_DEPENDS_ON',
+  'BGR_CPU_LIMIT',
+  'BGR_PROCESS_LIMIT',
+  'BGR_READ_ONLY',
+  'BGR_WRITABLE',
+  'BGR_HIDE',
+  'BGR_UMASK',
+  'BGR_AFTER_START',
+  'BGR_EVERY_S',
+  'BGR_RUN_TIMEOUT_S',
 ];
+
+/** Settings that only a new start can apply. */
+export const LAUNCH_KEYS = [
+  'BGR_ENV_FILE', 'BGR_READ_ONLY', 'BGR_WRITABLE', 'BGR_HIDE', 'BGR_UMASK', 'BGR_AFTER_START', 'BGR_EVERY_S', 'BGR_RUN_TIMEOUT_S',
+];
+
+function positive(name: string, value: number | null, least: number): string | null {
+  if (value === null) return null;
+  if (!(value >= least)) throw new Error(`${name} must be at least ${least}`);
+  return String(value);
+}
+
+function pathList(name: string, paths: string[] = []): string | null {
+  for (const path of paths)
+    if (!isAbsolute(path) || path.includes(':')) throw new Error(`${name} needs absolute paths without a colon: '${path}'`);
+  return paths.length ? paths.map((path) => resolve(path)).join(':') : null;
+}
 
 export type ServiceSettings = Record<string, string | null>;
 
@@ -42,6 +82,32 @@ export function toServiceSettings(options: ServiceOptions): ServiceSettings {
     settings.BGR_MEMORY_LIMIT_MB = String(options.memoryLimitMb);
     guard = true;
   }
+  if (options.everySeconds !== undefined) {
+    settings.BGR_EVERY_S = positive('everySeconds', options.everySeconds, 1);
+    if (options.everySeconds !== null) {
+      if (guard === false) throw new Error('A repeating job needs the guard');
+      guard = true;
+    }
+  }
+  if (options.runTimeoutSeconds !== undefined)
+    settings.BGR_RUN_TIMEOUT_S = positive('runTimeoutSeconds', options.runTimeoutSeconds, 1);
+  if (options.cpuLimit !== undefined) settings.BGR_CPU_LIMIT = positive('cpuLimit', options.cpuLimit, 0.01);
+  if (options.processLimit !== undefined) {
+    if (options.processLimit !== null && !Number.isInteger(options.processLimit)) throw new Error('processLimit must be a whole number');
+    settings.BGR_PROCESS_LIMIT = positive('processLimit', options.processLimit, 1);
+  }
+  if (options.sandbox !== undefined) {
+    const both = options.sandbox?.hide?.find((path) => options.sandbox!.writable?.includes(path));
+    if (both) throw new Error(`'${both}' cannot be both hidden and writable`);
+    settings.BGR_READ_ONLY = options.sandbox ? 'true' : null;
+    settings.BGR_WRITABLE = pathList('writable', options.sandbox?.writable);
+    settings.BGR_HIDE = pathList('hide', options.sandbox?.hide);
+  }
+  if (options.umask !== undefined) {
+    if (options.umask !== null && !/^[0-7]{3,4}$/.test(options.umask)) throw new Error('umask must look like 0077');
+    settings.BGR_UMASK = options.umask;
+  }
+  if (options.afterStart !== undefined) settings.BGR_AFTER_START = options.afterStart || null;
   if (guard !== undefined) settings.BGR_KEEP_ALIVE = guard ? 'true' : null;
   if (options.stopTimeoutMs !== undefined) {
     if (!(options.stopTimeoutMs >= 0)) throw new Error('stopTimeoutMs must be 0 or more');

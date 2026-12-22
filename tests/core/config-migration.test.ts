@@ -15,10 +15,12 @@ import { handleRun } from "../../src/commands/run";
 import { handleDelete } from "../../src/commands/cleanup";
 import { parseEnvString } from "../../src/env";
 import { migrateLegacyDatabase } from "../../src/legacy-migration";
+import { resolveBgrunRuntime, withBgrunRuntime } from "../../src/runtime-context";
 const root = process.env.BGRUN_HOME?.includes(".test-state-")
   ? process.env.BGRUN_HOME
   : mkdtempSync(join(tmpdir(), "bgrun-test-state-"));
-test.skipIf(!process.env.BGRUN_HOME?.includes(".test-state-"))("native restarts reload TOML and preserve explicit overrides", async () => {
+const home = join(root, "bgrun-home");
+test("native restarts reload TOML and preserve explicit overrides", () => withBgrunRuntime(resolveBgrunRuntime({ home, db: join(home, "bgrun.sqlite") }), async () => {
   const name = `env-${randomUUID()}`;
   const directory = mkdtempSync(join(root, "environment-"));
   const configPath = join(directory, "settings.toml");
@@ -49,7 +51,7 @@ test.skipIf(!process.env.BGRUN_HOME?.includes(".test-state-"))("native restarts 
     if (getProcess(name)) await handleDelete(name);
     rmSync(directory, { recursive: true, force: true });
   }
-});
+}), 30_000);
 test("native SQLite migration includes WAL commits and preserves an existing destination", () => {
   const directory = mkdtempSync(join(root, "migration-"));
   const source = join(directory, "legacy.sqlite");

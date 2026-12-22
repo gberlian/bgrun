@@ -57,6 +57,12 @@ import { sleep } from "bun";
 import { getProcessBirthId } from "./process-identity";
 import { bootStatus, installBoot, removeBoot } from "./boot";
 import { forwardCommand } from "./forward";
+import { runJob } from "./job";
+import { parseSince } from "./log-times";
+import { getBgrHome } from "./paths";
+import { renewGuard } from "./guard-service";
+import { dropOwnCronLine, printBootStatus, writeBootScript } from "./boot";
+import type { ServiceOptions } from "./service-settings";
 import { parseMemoryLimitMb } from "./guard-policy";
 import { ensureGuard, getGuardStatus, runGuard } from "./guard-service";
 import { serveRpc } from "./rpc";
@@ -190,11 +196,21 @@ async function showHelp() {
       --hot                  Restart the managed process when files change
       --force                Force restart existing process
       --env-file <path>      Private KEY=VALUE file; its values are never stored or shown
-      --memory-limit <size>  Restart above this size, such as 500m (turns the guard on)
+      --memory-limit <size>  Such as 500m: a hard limit where root manages the account, otherwise a restart above it
+      --cpu-limit <cores>    Such as 2.5 (Linux, needs root)
+      --process-limit <n>    Most processes and threads at once (Linux, needs root)
+      --read-only            Read-only system, private /tmp, no new privileges (Linux with bubblewrap)
+      --writable <path>      With --read-only: a folder it may write to (repeatable)
+      --hide <path>          With --read-only: a file or folder it cannot see (repeatable)
+      --umask <mask>         Such as 0077
+      --after-start <cmd>    Shell command to run after every start
+      --every <seconds>      Run the command again this long after it ended
+      --run-timeout <s>      End a job, or one run of --every, after this time
       --stop-timeout <s>     Seconds between the stop signal and a forced kill (default: 10)
       --group <name>         Group for list and top filters
       --host <ssh host>      Run this command on another machine over SSH
       --user <name>          Run this command as another Linux user (needs root)
+      --all-users            List the services of all accounts, or find a service in them (needs root)
       --logs-dir <path>      Directory for derived stdout/stderr logs
       --fetch                Fetch latest git changes before running
       --json                 Output in JSON format
@@ -213,6 +229,8 @@ async function showHelp() {
       --lines <n>            Number of log lines to show (default: all)
       --tail [n]             Show last n lines and keep following (default: 100)
       --follow               Keep following logs after printing initial lines
+      --times                Show the UTC time of every log line (recorded while the guard runs)
+      --since <time>         Log lines since 10m, 2h, 3d or a date, with their time; 7 days are kept
       --version              Show version
       --debug                Show debug info (DB path, BGR home, etc.)
       --dashboard            Launch web dashboard as bgrun-managed process
@@ -282,6 +300,8 @@ const cliArgOptions = {
   lines: { type: "string" as const },
   tail: { type: "boolean" as const },
   follow: { type: "boolean" as const },
+  times: { type: "boolean" as const },
+  since: { type: "string" as const },
   filter: { type: "string" as const },
   cpu: { type: "boolean" as const },
   memory: { type: "boolean" as const },
@@ -309,6 +329,15 @@ const cliArgOptions = {
   "env-file": { type: "string" as const },
   "memory-limit": { type: "string" as const },
   "stop-timeout": { type: "string" as const },
+  "cpu-limit": { type: "string" as const },
+  "process-limit": { type: "string" as const },
+  "read-only": { type: "boolean" as const },
+  writable: { type: "string" as const, multiple: true as const },
+  hide: { type: "string" as const, multiple: true as const },
+  umask: { type: "string" as const },
+  "after-start": { type: "string" as const },
+  every: { type: "string" as const },
+  "run-timeout": { type: "string" as const },
   history: { type: "boolean" as const },
   port: { type: "string" as const },
 };
@@ -351,20 +380,33 @@ function wantsLogFollow(
   );
 }
 
-function serviceFlags(values: Record<string, unknown>) {
-  const limit = values["memory-limit"] as string | undefined;
+function serviceOptions(values: Record<string, unknown>): ServiceOptions {
+  const text = (key: string) => values[key] as string | undefined;
+  const number = (key: string) => (text(key) === undefined ? undefined : Number(text(key)));
+  const limit = text("memory-limit");
   const memoryLimitMb = limit ? parseMemoryLimitMb({ BGR_MEMORY_LIMIT: limit }) : undefined;
   if (memoryLimitMb === 0) error("Use --memory-limit with a size such as 500m or 1g.");
-  const seconds = values["stop-timeout"] as string | undefined;
+  const seconds = number("stop-timeout");
+  const writable = values.writable as string[] | undefined;
+  const hide = values.hide as string[] | undefined;
   return {
-    settings: toServiceSettings({
-      group: values.group as string | undefined,
-      guard: values.guard ? true : undefined,
-      memoryLimitMb,
-      stopTimeoutMs: seconds === undefined ? undefined : Number(seconds) * 1000,
-      envFile: values["env-file"] as string | undefined,
-    }),
+    group: text("group"),
+    guard: values.guard ? true : undefined,
+    memoryLimitMb,
+    cpuLimit: number("cpu-limit"),
+    processLimit: number("process-limit"),
+    stopTimeoutMs: seconds === undefined ? undefined : seconds * 1000,
+    envFile: text("env-file"),
+    sandbox: values["read-only"] || writable || hide ? { writable, hide } : undefined,
+    umask: text("umask"),
+    afterStart: text("after-start"),
+    everySeconds: number("every"),
+    runTimeoutSeconds: number("run-timeout"),
   };
+}
+
+function serviceFlags(values: Record<string, unknown>) {
+  return { settings: toServiceSettings(serviceOptions(values)) };
 }
 
 async function handleBoot(action = "status") {
@@ -372,13 +414,34 @@ async function handleBoot(action = "status") {
     error("Use: bgrun boot install | remove | status");
   if (action === "install") {
     installBoot();
-    await ensureGuard();
+    await renewGuard();
   }
-  const status = action === "remove" ? removeBoot() : bootStatus();
-  const guard = getGuardStatus();
-  console.log(`boot entry  ${status.installed ? `installed (${status.kind})` : "not installed"}`);
-  if (status.installed) console.log(`            ${status.entry}`);
-  console.log(`guard       ${guard.running ? `running, pid ${guard.pid}` : "not running"}`);
+  printBootStatus(action === "remove" ? removeBoot() : bootStatus(), getGuardStatus());
+}
+
+/** One step of a boot entry that root installs for this account; the answer is one JSON line. */
+async function handleAccountBoot(step: string) {
+  if (step === "prepare") writeBootScript(true);
+  if (step === "finish") {
+    dropOwnCronLine();
+    await renewGuard();
+  }
+  if (step === "remove") removeBoot();
+  console.log(JSON.stringify({ home: getBgrHome(), script: join(getBgrHome(), "boot.sh"), guard: getGuardStatus() }));
+}
+
+async function handleJob(args: string[]): Promise<number> {
+  const at = args.indexOf("--");
+  const argv = at < 0 ? [] : args.slice(at + 1);
+  if (!argv.length) error("Use: bgrun job [options] -- <command> [args...]");
+  const { values } = parseArgs({ args: args.slice(0, at), options: cliArgOptions });
+  const stop = new AbortController();
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, () => stop.abort());
+  const { group: _g, guard: _k, afterStart: _a, everySeconds: _e, ...options } = serviceOptions(values);
+  const result = await runJob({ ...options, argv, cwd: values.directory as string | undefined }, { inherit: true, signal: stop.signal });
+  if (result.timedOut) console.error(`[bgrun] ended after ${options.runTimeoutSeconds} s`);
+  if (result.outOfMemory) console.error("[bgrun] ended: out of memory");
+  return result.exitCode;
 }
 
 // Re-running parseArgs logic properly
@@ -400,6 +463,11 @@ async function run() {
     await serveRpc(getDefaultBgrun());
     process.exit(0);
   }
+  if (rawArgs.at(-2) === "--_account-boot") {
+    await handleAccountBoot(rawArgs.at(-1)!);
+    process.exit(0);
+  }
+  if (rawArgs[0] === "job") process.exit(await handleJob(rawArgs.slice(1)));
   if (rawArgs[0] === "boot") {
     await handleBoot(rawArgs[1]);
     return;
@@ -1039,8 +1107,9 @@ async function run() {
       action: "run",
       name: name,
       force: true,
-      // other options undefined, handleRun will look up process
+      // Everything not given here comes from the saved record.
       remoteName: "",
+      ...serviceFlags(values),
     });
     return;
   }
@@ -1060,7 +1129,9 @@ async function run() {
     values["log-stdout"] ||
     values["log-stderr"] ||
     values.tail ||
-    values.follow
+    values.follow ||
+    values.times ||
+    values.since
   ) {
     if (!name) {
       error("Please specify a process name to show logs for.");
@@ -1073,6 +1144,8 @@ async function run() {
     const lines = getTailLineCount(rawArgs, values.lines);
     await showLogs(name, logType, lines, {
       follow: wantsLogFollow(rawArgs, values as Record<string, unknown>),
+      times: Boolean(values.times || values.since),
+      since: values.since ? parseSince(values.since as string) : undefined,
     });
     return;
   }

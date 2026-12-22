@@ -34,6 +34,7 @@ import { dirname, join, resolve } from "node:path";
 import { syncProcessWatcher } from "../watcher";
 import { getBgrHome, getDatabasePath, canonicalPath } from "../paths";
 import { readLogTail } from "../log-io";
+import { noteLogGrowth } from "../log-times";
 import { resolveInternalBgrunCommand } from "../internal-command";
 import {
   acquireCheckoutOperationLock,
@@ -48,7 +49,9 @@ import {
 } from "../process-environment";
 import { readPrivateEnvFile } from "../env-file";
 import { serviceOwnerId } from "../service-owner";
-import { endLeftovers } from "../process-tree";
+import { endGroup, endLeftovers } from "../process-tree";
+import { createServiceGroup, newRunId } from "../service-group";
+import { assertLaunchable, runAfterStart, serviceArgv } from "../launch";
 import {
   applySettings,
   cleanEnvironment,
@@ -311,6 +314,7 @@ export async function runProcess(
     }
     const { directory, command, spawnArgs, env, sources, privateEnv, storedEnv, stdoutPath, stderrPath, definition } =
       await prepareService(name, options, existing);
+    assertLaunchable(env);
 
     let observed = existing
       ? await inspectManagedProcess(
@@ -391,9 +395,13 @@ export async function runProcess(
     let birth = "";
     let registered = false;
     let child: OwnedChild | undefined;
+    let group: string | null = null;
+    let childEnv: Record<string, string | undefined> = {};
+    const runId = newRunId();
 
     try {
       errFd = openSync(stderrPath, "a", 0o600);
+      for (const path of new Set([stdoutPath, stderrPath])) noteLogGrowth(path, true);
 
       if (owned) {
         const currentState = await inspectManagedProcess(
@@ -422,18 +430,21 @@ export async function runProcess(
           await getOtherRegisteredPids(existing.pid),
           stopTimeoutOf(parseEnvString(existing.env)),
           parseEnvString(existing.env).BGR_ADOPTED,
+          parseEnvString(existing.env).BGR_RUN_ID,
         );
       }
 
+      group = createServiceGroup(runId, env);
+      childEnv = buildManagedProcessEnv(
+        env.BGR_KEEP_ALIVE === "true" ? cleanEnvironment() : Bun.env,
+        { ...privateEnv, ...env, BGR_PROCESS_OWNER: serviceOwnerId(), BGR_RUN_ID: runId },
+        sources.removed,
+      );
       const spawnedChild = (await spawnProcess(
-        spawnArgs,
+        serviceArgv(spawnArgs, { env, directory, group }),
         {
           cwd: directory,
-          env: buildManagedProcessEnv(
-            env.BGR_KEEP_ALIVE === "true" ? cleanEnvironment() : Bun.env,
-            { ...privateEnv, ...env, BGR_PROCESS_OWNER: serviceOwnerId() },
-            sources.removed,
-          ),
+          env: childEnv,
           stdin: "ignore",
           stdout: outFd,
           stderr: errFd,
@@ -458,6 +469,8 @@ export async function runProcess(
       await retryDatabaseOperation(() =>
         replaceProcess({
           ...definition,
+          // Only in env, not in env_sources: every start gets its own.
+          env: stringifyEnvString({ ...env, BGR_RUN_ID: runId }),
           pid: spawnedPid,
           start_identity: birth,
         }),
@@ -475,6 +488,7 @@ export async function runProcess(
           );
         }
       }
+      if (!registered && group) await endGroup(group);
       throw error;
     } finally {
       for (const fd of [outFd, errFd]) {
@@ -491,6 +505,8 @@ export async function runProcess(
         throw new ProcessMonitoringSetupError(name, spawnedPid, error);
       }
     }
+
+    await runAfterStart(name, { env, directory, group }, { env: childEnv, stdoutPath, stderrPath });
 
     const current = getProcess(name);
     if (!current) {

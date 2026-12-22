@@ -1,4 +1,5 @@
-import { forwardCommandArgs, sshArgv, userArgv } from './forward';
+import { accountBoot, isOtherUser, userArgv } from './accounts';
+import { sshArgv } from './forward';
 import { getErrorMessage } from './error-utils';
 import type { Bgrun } from './sdk';
 
@@ -8,6 +9,7 @@ const MARK = '@bgrun-rpc ';
 const METHODS = [
   'start', 'ensure', 'restart', 'stop', 'remove', 'get', 'list', 'logs', 'resources', 'hostMemory',
   'adopt', 'release', 'history', 'guardStatus', 'bootStatus', 'installBoot', 'removeBoot',
+  'job',
 ] as const satisfies readonly (keyof Bgrun)[];
 
 export interface RemoteOptions {
@@ -15,6 +17,8 @@ export interface RemoteOptions {
   host?: string;
   /** Linux user whose services are managed; needs root on that machine. */
   user?: string;
+  /** One list of the services of all accounts; needs root on that machine. */
+  allUsers?: boolean;
   /** bgrun home on that machine. Default: ~/.bgr of the user. */
   home?: string;
   /** bgrun command on the SSH host. Default: bgrun. */
@@ -22,10 +26,10 @@ export interface RemoteOptions {
 }
 
 /** One request on stdin, one answer on stdout. Whoever can log in over SSH could run bgrun anyway. */
-export async function serveRpc(client: Bgrun): Promise<void> {
+export async function serveRpc(client: Bgrun, request?: string): Promise<void> {
   let answer: unknown;
   try {
-    const { method, args } = JSON.parse(await Bun.stdin.text());
+    const { method, args } = JSON.parse(request ?? (await Bun.stdin.text()));
     if (!METHODS.includes(method)) throw new Error(`Unknown bgrun method '${method}'`);
     const call = (client as any)[method] as (...args: unknown[]) => Promise<unknown>;
     answer = { ok: true, value: await call.apply(client, args.map((arg: unknown) => arg ?? undefined)) };
@@ -37,10 +41,11 @@ export async function serveRpc(client: Bgrun): Promise<void> {
 
 export function createRpcClient(options: RemoteOptions): Bgrun {
   const { host, user, home } = options;
+  const scope = options.allUsers ? ['--all-users'] : user ? ['--user', user] : [];
   const args = [...(home ? ['--home', home] : []), '--_rpc'];
   const call = async (method: string, params: unknown[]) => {
     const target = host
-      ? { argv: sshArgv(host, [options.command ?? 'bgrun', ...forwardCommandArgs(user), ...args]), cwd: undefined }
+      ? { argv: sshArgv(host, [options.command ?? 'bgrun', ...scope, ...args]), cwd: undefined }
       : userArgv(user!, args);
     const child = Bun.spawn(target.argv, {
       cwd: target.cwd,
@@ -62,5 +67,9 @@ export function createRpcClient(options: RemoteOptions): Bgrun {
   };
   const client: Record<string, unknown> = { home: home ?? '', dbPath: '' };
   for (const method of METHODS) client[method] = (...params: unknown[]) => call(method, params);
+  if (!host && user && isOtherUser(user)) {
+    const boot = async (action: string) => (await accountBoot(user, action, home)).status;
+    Object.assign(client, { bootStatus: () => boot('status'), installBoot: () => boot('install'), removeBoot: () => boot('remove') });
+  }
   return client as unknown as Bgrun;
 }

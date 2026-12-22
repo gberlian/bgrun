@@ -3,10 +3,14 @@ import { getProcessHistory, updateProcessEnv } from "./db";
 import { adoptProcess, releaseProcess, type AdoptOptions } from "./adoption";
 import { bootStatus, installBoot, removeBoot, type BootStatus } from "./boot";
 import { parseMemoryLimitMb } from "./guard-policy";
-import { ensureGuard, getGuardStatus } from "./guard-service";
+import { getGuardStatus, renewGuard } from "./guard-service";
+import { createAccountsClient } from "./accounts";
+import { runJob, type JobOptions, type JobResult } from "./job";
 import { createRpcClient, type RemoteOptions } from "./rpc";
+import { applyLimits, currentUser, isMemoryEnforced, serviceGroupOf } from "./service-group";
 import {
   applySettings,
+  LAUNCH_KEYS,
   stopTimeoutOf,
   toServiceSettings,
   type ServiceOptions,
@@ -23,6 +27,7 @@ import {
 } from "./process-snapshot";
 import { sampleHostMemory, type HostMemorySnapshot } from "./host-memory";
 import { readFileTail } from "./platform";
+import { readTimedLog } from "./log-times";
 import {
   sampleManagedResources,
   type ResourceSnapshotOptions,
@@ -39,6 +44,7 @@ import {
 } from "./runtime-context";
 
 export type { AdoptOptions, ProcessProof } from "./adoption";
+export type { JobOptions, JobResult } from "./job";
 
 /** With host or user, every call runs on that machine or as that user. */
 export interface BgrunOptions extends BgrunRuntimeOptions, RemoteOptions {}
@@ -83,7 +89,12 @@ export interface ListOptions {
 }
 
 export interface LogOptions {
+  /** Default: 100, or all with since. */
   lines?: number;
+  /** Put the UTC time before every line. Recorded while the guard runs, to about 2 seconds. */
+  times?: boolean;
+  /** Only lines written since then, with their time. Reaches back 7 days. */
+  since?: Date | string | number;
 }
 
 export interface ProcessLogs {
@@ -93,6 +104,8 @@ export interface ProcessLogs {
 
 export interface ManagedProcess {
   name: string;
+  /** The operating system account it belongs to. */
+  user: string;
   status: "running" | "stopped";
   pid: number | null;
   ports: number[];
@@ -110,6 +123,15 @@ export interface ManagedProcess {
   memoryLimitMb: number | null;
   stopTimeoutMs: number;
   envFile: string | null;
+  cpuLimit: number | null;
+  processLimit: number | null;
+  sandbox: { writable: string[]; hide: string[] } | null;
+  umask: string | null;
+  afterStart: string | null;
+  everySeconds: number | null;
+  runTimeoutSeconds: number | null;
+  /** linux: a hard limit. guard: measured every 2 s, then restarted. */
+  memoryLimitBy: "linux" | "guard" | null;
 }
 
 export interface HistoryEntry {
@@ -143,6 +165,8 @@ export interface Bgrun {
   bootStatus(): Promise<BootStatus>;
   installBoot(): Promise<BootStatus>;
   removeBoot(): Promise<BootStatus>;
+  /** Run a command once and wait: exit code, output, and nothing it started is left running. */
+  job(options: JobOptions): Promise<JobResult>;
 }
 
 export interface BgrunSingleton extends Bgrun {
@@ -206,6 +230,7 @@ class BgrunClient implements Bgrun {
       const env = parseEnvString(proc.env || "");
       return {
         name: proc.name,
+        user: currentUser(),
         status: snapshot.state,
         pid: snapshot.pid,
         ports: snapshot.ports,
@@ -222,6 +247,18 @@ class BgrunClient implements Bgrun {
         memoryLimitMb: parseMemoryLimitMb(env) || null,
         stopTimeoutMs: stopTimeoutOf(env),
         envFile: env.BGR_ENV_FILE || null,
+        cpuLimit: Number(env.BGR_CPU_LIMIT) || null,
+        processLimit: Number(env.BGR_PROCESS_LIMIT) || null,
+        sandbox: env.BGR_READ_ONLY === "true"
+          ? { writable: env.BGR_WRITABLE?.split(":") ?? [], hide: env.BGR_HIDE?.split(":") ?? [] }
+          : null,
+        umask: env.BGR_UMASK || null,
+        afterStart: env.BGR_AFTER_START || null,
+        everySeconds: Number(env.BGR_EVERY_S) || null,
+        runTimeoutSeconds: Number(env.BGR_RUN_TIMEOUT_S) || null,
+        memoryLimitBy: !parseMemoryLimitMb(env)
+          ? null
+          : snapshot.pid && isMemoryEnforced(snapshot.pid) ? "linux" : "guard",
       };
     });
   }
@@ -260,9 +297,12 @@ class BgrunClient implements Bgrun {
         const changed = Object.keys(settings).filter(
           (key) => (env[key] ?? null) !== settings[key],
         );
-        // Only a new env file needs a restart; bgrun reads the other settings itself.
-        if (!changed.includes("BGR_ENV_FILE")) {
+        const serviceGroup = serviceGroupOf(existing.pid);
+        const newLimit = changed.some((key) => key === "BGR_CPU_LIMIT" || key === "BGR_PROCESS_LIMIT");
+        // Limits change on the running service when it has its own group.
+        if (!changed.some((key) => LAUNCH_KEYS.includes(key)) && !(newLimit && !serviceGroup)) {
           const next = applySettings(env, settings);
+          if (changed.length && serviceGroup) applyLimits(serviceGroup, next);
           if (changed.length) updateProcessEnv(options.name, stringifyEnvString(next));
           await syncProcessWatcher(options.name, next);
           return this.describe(getProcess(options.name)!);
@@ -329,6 +369,15 @@ class BgrunClient implements Bgrun {
     return this.run(async () => {
       const proc = getProcess(name);
       if (!proc) throw new Error(`No process found named '${name}'`);
+      if (options.times || options.since !== undefined) {
+        const since = options.since === undefined ? undefined : new Date(options.since).getTime();
+        if (Number.isNaN(since)) throw new Error(`Invalid time '${options.since}'`);
+        const lines = options.lines ?? (since === undefined ? 100 : undefined);
+        return {
+          stdout: readTimedLog(proc.stdout_path, { lines, since }),
+          stderr: readTimedLog(proc.stderr_path, { lines, since }),
+        };
+      }
       const lines = Math.max(0, options.lines ?? 100);
       const [stdout, stderr] = await Promise.all([
         readFileTail(proc.stdout_path, lines),
@@ -368,13 +417,17 @@ class BgrunClient implements Bgrun {
   async installBoot(): Promise<BootStatus> {
     return this.run(async () => {
       const status = installBoot();
-      await ensureGuard();
+      await renewGuard();
       return status;
     });
   }
 
   async removeBoot(): Promise<BootStatus> {
     return this.run(async () => removeBoot());
+  }
+
+  async job(options: JobOptions): Promise<JobResult> {
+    return this.run(() => runJob(options));
   }
 
   async hostMemory(): Promise<HostMemorySnapshot> {
@@ -389,6 +442,7 @@ class BgrunClient implements Bgrun {
 }
 
 export function createBgrun(options: BgrunOptions = {}): Bgrun {
+  if (options.allUsers && !options.host) return createAccountsClient();
   if (options.host || options.user) {
     if (options.db) throw new Error("db cannot be combined with host or user; use home");
     return createRpcClient(options);
@@ -402,7 +456,7 @@ export function configureDefaultBgrun(options: BgrunOptions): void {
   if (defaultInstance) {
     throw new Error("Default bgrun instance has already been initialized");
   }
-  if (options.host || options.user)
+  if (options.host || options.user || options.allUsers)
     throw new Error("Use createBgrun({ host, user }) for another machine or user");
   configureDefaultBgrunRuntime(options);
 }

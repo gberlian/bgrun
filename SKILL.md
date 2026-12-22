@@ -220,6 +220,10 @@ npm publish
 | `BGR_MEMORY_LIMIT_MB` | Memory limit in MiB (`--memory-limit`) |
 | `BGR_STOP_TIMEOUT_MS` | Time between stop signal and forced kill (`--stop-timeout`) |
 | `BGR_ENV_FILE` | Path of the private environment file (`--env-file`) |
+| `BGR_CPU_LIMIT`, `BGR_PROCESS_LIMIT` | Limits enforced by Linux (`--cpu-limit`, `--process-limit`) |
+| `BGR_READ_ONLY`, `BGR_WRITABLE`, `BGR_HIDE`, `BGR_UMASK` | Isolation (`--read-only`, `--writable`, `--hide`, `--umask`) |
+| `BGR_AFTER_START` | Command after every start (`--after-start`) |
+| `BGR_EVERY_S`, `BGR_RUN_TIMEOUT_S` | Repeating job (`--every`, `--run-timeout`) |
 | `BGR_RESTART_INTERVAL` | Auto-restart interval in minutes for guard scripts |
 
 ---

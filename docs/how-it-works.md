@@ -4,7 +4,7 @@
 flowchart LR
   CLI[command line] --> RUN[start, stop, restart]
   SDK[createBgrun] --> RUN
-  SSH[--host / --user] --> CLI
+  SSH[--host / --user / --all-users] --> CLI
   RUN --> DB[(home/bgrun.sqlite)]
   RUN --> P[service + its logs]
   BOOT[crontab line or launchd agent] --> G[guard]
@@ -40,6 +40,26 @@ What a guarded service inherits:
 
 ![[../src/service-settings.ts#cleanEnvironment]]
 
+## Limits, isolation and repeating
+
+![[../src/launch.ts#serviceArgv]]
+
+![[../src/launch.ts#enterArgv]]
+
+![[../src/launch.ts#sandboxArgv]]
+
+![[../src/launch.ts#repeatArgv]]
+
+![[../src/launch.ts#runAfterStart]]
+
+![[../src/service-group.ts#createServiceGroup]]
+
+![[../src/service-group.ts#applyLimits]]
+
+## A job that runs once
+
+![[../src/job.ts#runJob]]
+
 ## Take over a running service, and release it
 
 ![[../src/adoption.ts#AdoptOptions]]
@@ -55,6 +75,8 @@ What a guarded service inherits:
 ![[../src/commands/cleanup.ts#stopProcess]]
 
 ![[../src/process-tree.ts#endProcessTree]]
+
+![[../src/process-tree.ts#endGroup]]
 
 ## Proving that a PID is the service
 
@@ -80,7 +102,15 @@ What a guarded service inherits:
 
 ## Another user, another machine
 
-![[../src/forward.ts#userArgv]]
+![[../src/forward.ts#forwardCommand]]
+
+![[../src/accounts.ts#userArgv]]
+
+![[../src/accounts.ts#accountArgv]]
+
+![[../src/service-group.ts#ACCOUNT_GROUP_SETUP]]
+
+![[../src/accounts.ts#createAccountsClient]]
 
 ![[../src/forward.ts#sshArgv]]
 

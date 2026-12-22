@@ -11,6 +11,7 @@ import {
 import type { GuardRestartReason } from './history-events';
 import { getInternalCliArgv } from './internal-command';
 import { rotateAllLogs } from './log-rotation';
+import { noteLogGrowth } from './log-times';
 import { readLogTail } from './log-io';
 import { acquireProcessOperationLock, getProcessLockOwner, isProcessOperationLocked } from './operation-locks';
 import { getBgrHome } from './paths';
@@ -22,6 +23,8 @@ import { cleanEnvironment } from './service-settings';
 import { getWatchedProcessName, isInternalProcessName, parseEnvString } from './utils';
 import { stopProcessWatcher } from './watcher';
 import { isBootInstalled } from './boot';
+import { enterArgv } from './launch';
+import { groupOfRun, isMemoryEnforced, outOfMemoryKills, sweepGroups, usableGroup } from './service-group';
 
 export const GUARD_PROCESS_NAME = 'bgr-guard';
 const GUARD_INTERVAL_MS = 2_000;
@@ -41,7 +44,10 @@ export async function ensureGuard(): Promise<number> {
   if (current.running) return current.pid ?? 0;
   const home = getBgrHome();
   const stderrPath = join(home, 'guard-err.txt');
-  const child = await spawnProcess(getInternalCliArgv(['--_guard', home]), {
+  // Not in the group of the service, SSH session or cron job that happens to start it.
+  const account = usableGroup();
+  const argv = getInternalCliArgv(['--_guard', home]);
+  const child = await spawnProcess(account ? enterArgv(argv, join(account, 'ctl')) : argv, {
     cwd: home,
     env: { ...cleanEnvironment(), BGR_PROCESS_NAME: GUARD_PROCESS_NAME },
     stdin: 'ignore',
@@ -69,6 +75,12 @@ export async function stopGuard(): Promise<boolean> {
     await Bun.sleep(100);
   }
   throw new Error(`The bgrun guard (PID ${pid}) did not stop`);
+}
+
+/** A guard of this bgrun version, also right after an upgrade. Services keep running. */
+export async function renewGuard(): Promise<number> {
+  await stopGuard();
+  return ensureGuard();
 }
 
 function log(message: string): void {
@@ -121,22 +133,24 @@ async function restartService(proc: Process, reason: GuardRestartReason, state: 
 
 async function checkService(proc: Process, table: ProcessTable, state: GuardState): Promise<void> {
   const now = Date.now();
-  const memoryLimitMb = parseMemoryLimitMb(parseEnvString(proc.env));
+  const env = parseEnvString(proc.env);
+  const memoryLimitMb = parseMemoryLimitMb(env);
   let reason: GuardRestartReason | null = null;
   let memoryBytes = 0;
   if (!(await isAlive(proc, table))) {
-    reason = 'crash';
+    // Linux ends a service at its limit; its group remembers why.
+    reason = env.BGR_RUN_ID && outOfMemoryKills(groupOfRun(env.BGR_RUN_ID)) ? 'memory' : 'crash';
+    state.aliveSince = 0;
   } else {
     state.aliveSince ||= now;
     if (now - state.aliveSince >= GUARD_STABILITY_WINDOW_MS) state.restarts = 0;
-    if (memoryLimitMb > 0 && parseEnvString(proc.env).BGR_MEMORY_RESTART !== 'false') {
+    if (memoryLimitMb > 0 && env.BGR_MEMORY_RESTART !== 'false' && !isMemoryEnforced(proc.pid)) {
       memoryBytes = memoryUsed(proc, table);
       state.memoryHits = memoryBytes > memoryLimitMb * 1024 * 1024 ? state.memoryHits + 1 : 0;
       if (state.memoryHits >= MEMORY_LIMIT_HITS_REQUIRED) reason = 'memory';
     }
   }
   if (!reason) return;
-  if (reason === 'crash') state.aliveSince = 0;
   if (now < state.nextRestartAt) return;
   if (getProcess(proc.name)?.pid !== proc.pid || isProcessOperationLocked(proc.name)) return;
   await restartService(proc, reason, state, memoryBytes, memoryLimitMb);
@@ -163,6 +177,7 @@ export async function runGuard(): Promise<void> {
   const states = new Map<string, GuardState>();
   const busy = new Set<string>();
   let rotatedAt = 0;
+  let watching = false;
   let neededAt = Date.now();
   log(`guard started (PID ${process.pid})`);
   for (const { name } of getAllProcesses()) {
@@ -191,9 +206,13 @@ export async function runGuard(): Promise<void> {
             .finally(() => busy.delete(proc.name));
         }
 
+        const own = { name: GUARD_PROCESS_NAME, stdout_path: join(getBgrHome(), 'guard-out.txt'), stderr_path: join(getBgrHome(), 'guard-err.txt') };
+        for (const { stdout_path, stderr_path } of [...services, own])
+          for (const path of new Set([stdout_path, stderr_path])) noteLogGrowth(path, !watching);
+        watching = true;
         if (Date.now() - rotatedAt >= LOG_ROTATION_INTERVAL_MS) {
           rotatedAt = Date.now();
-          const own = { name: GUARD_PROCESS_NAME, stdout_path: join(getBgrHome(), 'guard-out.txt'), stderr_path: join(getBgrHome(), 'guard-err.txt') };
+          sweepGroups();
           const { rotated } = rotateAllLogs(() => [...services, own]);
           if (rotated.length) log(`rotated ${rotated.join(', ')}`);
         }

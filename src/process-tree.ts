@@ -1,5 +1,6 @@
 import { readFileSync, readlinkSync } from 'node:fs';
 import { getProcessBirthId } from './process-identity';
+import { groupMembers, groupOfRun, killGroup, removeGroup, serviceGroupOf } from './service-group';
 import { serviceOwnerId } from './service-owner';
 
 export type ProcessRow = {
@@ -90,7 +91,8 @@ export function processCwd(pid: number): string | null {
   }
 }
 
-export type ServiceMarker = { name: string; owner: string };
+/** run is the id of one start; empty for services started by an older bgrun. */
+export type ServiceMarker = { name: string; owner: string; run: string };
 
 /** The service name and bgrun home each process carries in its environment, when readable. */
 export function readServiceMarkers(pids: readonly number[]): Map<number, ServiceMarker> {
@@ -103,7 +105,7 @@ export function readServiceMarkers(pids: readonly number[]): Map<number, Service
         const entries = readFileSync(`/proc/${pid}/environ`, 'utf8').split(String.fromCharCode(0));
         const value = (name: string) => entries.find((item) => item.startsWith(name))?.slice(name.length);
         const name = value(key);
-        if (name) markers.set(pid, { name, owner: value('BGR_PROCESS_OWNER=') ?? '' });
+        if (name) markers.set(pid, { name, owner: value('BGR_PROCESS_OWNER=') ?? '', run: value('BGR_RUN_ID=') ?? '' });
       } catch {}
     }
     return markers;
@@ -116,7 +118,8 @@ export function readServiceMarkers(pids: readonly number[]): Map<number, Service
     const marker = line.match(/ BGR_PROCESS_NAME=(.*?)(?= [A-Za-z_][A-Za-z0-9_]*=|$)/);
     if (marker) {
       const owner = line.match(/ BGR_PROCESS_OWNER=([0-9a-f]+)/)?.[1] ?? '';
-      markers.set(parseInt(line.trim(), 10), { name: marker[1]!.trim(), owner });
+      const run = line.match(/ BGR_RUN_ID=([0-9a-f]+)/)?.[1] ?? '';
+      markers.set(parseInt(line.trim(), 10), { name: marker[1]!.trim(), owner, run });
     }
   }
   return markers;
@@ -152,16 +155,54 @@ async function waitForExit(pids: number[], timeoutMs: number): Promise<number[]>
   }
 }
 
+/** Processes of one start of a service, also those that detached and lost their parent (Linux). */
+function pidsOfRun(table: ProcessTable, name: string, run: string | undefined): number[] {
+  if (process.platform !== 'linux' || !run) return [];
+  return [...readServiceMarkers([...table.keys()])]
+    .filter(([pid, marker]) => marker.run === run && marker.name === name && !table.get(pid)!.zombie)
+    .map(([pid]) => pid);
+}
+
+/** The sandbox itself ends at once on TERM and takes the program with it, so only the program is asked. */
+function sandboxPids(table: ProcessTable, root: number): Set<number> {
+  if (process.platform !== 'linux') return new Set();
+  const isSandbox = (pid: number) => {
+    try {
+      return readFileSync(`/proc/${pid}/comm`, 'utf8').trim() === 'bwrap';
+    } catch {
+      return false;
+    }
+  };
+  if (!isSandbox(root)) return new Set();
+  const children = [...table.values()].filter((row) => row.ppid === root).map((row) => row.pid);
+  return new Set([root, ...children.filter(isSandbox)]);
+}
+
+/** End whatever is still in a service's control group, then remove the group. */
+export async function endGroup(group: string, own: ReadonlySet<number> = new Set()): Promise<void> {
+  const left = () => groupMembers(group).filter((pid) => !own.has(pid));
+  const deadline = Date.now() + KILL_WAIT_MS;
+  while (left().length) {
+    if (groupMembers(group).some((pid) => own.has(pid))) for (const pid of left()) send(pid, 'SIGKILL');
+    else killGroup(group);
+    if (Date.now() >= deadline) throw new Error(`PID ${left().join(', ')} did not exit`);
+    await Bun.sleep(50);
+  }
+  removeGroup(group);
+}
+
 /** TERM, wait up to timeoutMs, then KILL what is left. Returns true when KILL was needed. */
 async function endProcesses(
   pids: number[],
   force: boolean,
   timeoutMs: number,
+  sandbox: ReadonlySet<number> = new Set(),
 ): Promise<boolean> {
   const births = new Map(pids.map((pid) => [pid, getProcessBirthId(pid)]));
   let left = pids;
   if (!force) {
-    for (const pid of pids) send(pid, 'SIGTERM');
+    const asked = pids.filter((pid) => !sandbox.has(pid));
+    for (const pid of asked.length ? asked : pids) send(pid, 'SIGTERM');
     left = await waitForExit(pids, timeoutMs);
   }
   // A pid can be reused while waiting, so only KILL the process seen at the start.
@@ -205,14 +246,32 @@ export async function endProcessTree(
   }
   skip.delete(root);
   const own = ownAncestry(table);
-  const targets = [...new Set([...descendantsOf(table, root, skip), ...group])].filter(
+  const serviceGroup = serviceGroupOf(root);
+  const detached = [
+    ...(rootMarker ? pidsOfRun(table, rootMarker.name, rootMarker.run) : []),
+    ...(serviceGroup ? groupMembers(serviceGroup) : []),
+  ];
+  const targets = [...new Set([...descendantsOf(table, root, skip), ...group, ...detached])].filter(
     (pid) => pid !== root && !own.has(pid) && !skip.has(pid),
   );
-  return endProcesses(
+  const killed = await endProcesses(
     [...targets, root],
     Boolean(options.force),
     options.timeoutMs ?? DEFAULT_STOP_TIMEOUT_MS,
+    sandboxPids(table, root),
   );
+  if (serviceGroup) await endGroup(serviceGroup, own);
+  return killed;
+}
+
+/** End what is left in a process group the caller started itself, so its processes need no marker. */
+export async function endOwnProcessGroup(pgid: number, registered: ReadonlySet<number>, timeoutMs: number): Promise<void> {
+  const table = readProcessTable();
+  if (table.has(pgid) && !table.get(pgid)!.zombie) return;
+  const pids = [...table.values()]
+    .filter((row) => row.pgid === pgid && !row.zombie && !registered.has(row.pid))
+    .map((row) => row.pid);
+  if (pids.length) await endProcesses(pids, false, timeoutMs);
 }
 
 /** After a crash, end children the dead service left behind; they may still hold its port. */
@@ -222,11 +281,23 @@ export async function endLeftovers(
   registered: ReadonlySet<number>,
   timeoutMs = DEFAULT_STOP_TIMEOUT_MS,
   adoptedCwd?: string,
+  runId?: string,
 ): Promise<number> {
   if (process.platform === 'win32' || deadPid <= 1) return 0;
   const table = readProcessTable();
+  let ended = 0;
+  if (runId && process.platform === 'linux') {
+    const ancestry = ownAncestry(table);
+    const serviceGroup = groupOfRun(runId);
+    const detached = [...new Set([...pidsOfRun(table, name, runId), ...groupMembers(serviceGroup)])].filter(
+      (pid) => !ancestry.has(pid) && !registered.has(pid),
+    );
+    if (detached.length) await endProcesses(detached, false, timeoutMs);
+    await endGroup(serviceGroup, ancestry);
+    ended = detached.length;
+  }
   // The PID belongs to a newer process, and so does its group.
-  if (table.has(deadPid) && !table.get(deadPid)!.zombie) return 0;
+  if (table.has(deadPid) && !table.get(deadPid)!.zombie) return ended;
   const own = ownAncestry(table);
   const group = [...table.values()]
     .filter((row) => row.pgid === deadPid && !row.zombie)
@@ -241,5 +312,5 @@ export async function endLeftovers(
     return marker?.name === name && (!marker.owner || marker.owner === owner);
   });
   if (leftovers.length) await endProcesses(leftovers, false, timeoutMs);
-  return leftovers.length;
+  return ended + leftovers.length;
 }

@@ -19,4 +19,12 @@
 - Fix: on macOS, stopping a service wrapped in a system shell also ends the server behind it.
 - Fix: on macOS, a changed time zone or language no longer makes running services look stopped.
 - Changed: `sh -c` is allowed as an explicit `argv` on macOS and Linux.
+- Linux, managed by root: every service runs in its own control group. Memory, CPU and process limits are enforced by Linux, and stop ends every process of the service, also detached ones.
+- `--read-only`, `--writable`, `--hide`, `--umask`: isolation with bubblewrap on Linux.
+- `--after-start`: a command after every start. `--every`: a repeating job that never overlaps itself. `bgrun job`: a command that runs once with a time limit, its exit code and full cleanup.
+- `--all-users`: one list of the services of all accounts, and control by name.
+- `bgrun --user <account> boot install` keeps the entry in root's crontab and starts the guard outside cron's process group.
+- `--times` and `--since`: the time of every log line, with 7 days of history.
+- Fix: `--restart` applies the settings given with it.
+- Fix: `boot install` replaces a guard of an older bgrun version.
 - Kept: Windows port-inheritance fix.
