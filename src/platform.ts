@@ -395,9 +395,8 @@ export async function inspectManagedProcess(
 
   try {
     const environ = fs.readFileSync(`/proc/${pid}/environ`, "utf8");
-    return environ.includes(`BGR_PROCESS_NAME=${processName}\0`)
-      ? "alive"
-      : "mismatch";
+    if (environ.includes(`BGR_PROCESS_NAME=${processName}\0`)) return "alive";
+    return environ.includes("BGR_PROCESS_NAME=") ? "mismatch" : "alive";
   } catch {
     return "unknown";
   }

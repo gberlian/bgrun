@@ -13,6 +13,7 @@ const appDir = join(testDir, "my-app");
 const testDbName = "test_bgr.sqlite";
 const homePath = process.env.USERPROFILE || process.env.HOME || "";
 const dbPath = join(homePath, ".bgr", testDbName);
+require("node:fs").mkdirSync(join(homePath, ".bgr"), { recursive: true });
 // Corrected path: Go up one level from `tests` to the project root, then into `src`.
 const scriptPath = join(import.meta.dir, "..", "src", "index.ts");
 
