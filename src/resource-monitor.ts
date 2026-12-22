@@ -2,6 +2,8 @@ import { getCurrentProcesses } from "./db";
 import { parseMemoryLimitMb } from "./guard-policy";
 import {
   getListeningPortsByPid,
+  getManagedListenerSnapshot,
+  getManagedTrees,
   getProcessBatchResources,
   getSystemProcessResources,
   type SystemProcessResource,
@@ -65,7 +67,8 @@ function finalizeRows(
 
 export async function sampleManagedResources(
   options: ResourceSnapshotOptions = {},
-  listeners: typeof getListeningPortsByPid = getListeningPortsByPid,
+  listeners: typeof getListeningPortsByPid = async (pids = []) =>
+    (await getManagedListenerSnapshot(pids)).portsByPid,
 ): Promise<ResourceSnapshotRow[]> {
   if (options.portsOnly && options.includePorts === false)
     throw new Error("portsOnly requires includePorts");
@@ -78,19 +81,21 @@ export async function sampleManagedResources(
     .map((proc) => proc.pid)
     .filter((pid) => Number.isInteger(pid) && pid > 0);
 
+  const trees = await getManagedTrees(pids);
   const [resources, portsByPid] = await Promise.all([
-    getProcessBatchResources(pids),
+    getProcessBatchResources([...trees.values()].flat()),
     options.includePorts === false ? Promise.resolve(new Map<number, number[]>()) : listeners(pids),
   ]);
 
   const rows = processes.map<ResourceSnapshotRow>((proc) => {
     const env = parseEnvString(proc.env || "");
     const resource = resources.get(proc.pid);
+    const used = resource ? (trees.get(proc.pid) ?? []).flatMap((pid) => resources.get(pid) ?? []) : [];
     return {
       name: proc.name,
       pid: proc.pid,
-      cpu: resource?.cpu || 0,
-      memory: resource?.memory || 0,
+      cpu: used.reduce((sum, item) => sum + item.cpu, 0),
+      memory: used.reduce((sum, item) => sum + item.memory, 0),
       ports: portsByPid.get(proc.pid) || [],
       running: resource !== undefined,
       guarded: env.BGR_KEEP_ALIVE === "true",

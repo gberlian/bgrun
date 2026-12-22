@@ -1,4 +1,4 @@
-import { endProcessTree, readProcessTable, readServiceMarkers } from './process-tree';
+import { descendantsOf, endProcessTree, readProcessTable, readServiceMarkers } from './process-tree';
 import { spawnProcess } from "./process-spawn";
 /**
  * Cross-platform utility functions for BGR
@@ -1296,8 +1296,31 @@ export async function getProcessPorts(pid: number): Promise<number[]> {
 }
 
 /** Associate listener ownership to managed wrapper PIDs, never replace those PIDs. */
+/** Each service with the processes it started, leaving out other bgrun services. */
+export async function getManagedTrees(roots: readonly number[]): Promise<Map<number, number[]>> {
+  const alone = () => new Map(roots.map((root) => [root, [root]]));
+  if (isWindows() || !roots.length) return alone();
+  try {
+    const table = readProcessTable();
+    const registered = new Set([...roots, ...(await getOtherRegisteredPids(0))]);
+    return new Map(roots.map((root) => [root, [root, ...descendantsOf(table, root, registered)]]));
+  } catch {
+    return alone();
+  }
+}
+
 export async function getManagedListenerSnapshot(roots: number[]): Promise<ListenerScan> {
-  if (!isWindows()) return getListeningPortSnapshot(roots);
+  if (!isWindows()) {
+    // A service such as `bun run start` listens in a child process.
+    const trees = await getManagedTrees(roots);
+    const scan = await getListeningPortSnapshot([...trees.values()].flat());
+    const portsByPid = new Map<number, number[]>();
+    for (const [root, pids] of trees) {
+      const ports = [...new Set(pids.flatMap((pid) => scan.portsByPid.get(pid) ?? []))];
+      if (ports.length) portsByPid.set(root, ports.sort((a, b) => a - b));
+    }
+    return { ...scan, portsByPid };
+  }
   const scan = await getListeningPortSnapshot();
   if (scan.status === "unavailable") return scan;
   try {

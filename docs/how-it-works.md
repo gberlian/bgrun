@@ -50,6 +50,14 @@ What a guarded service inherits:
 
 ![[../src/platform.ts#findManagedProcessPid]]
 
+## Ports and memory of a service
+
+![[../src/platform.ts#getManagedTrees]]
+
+![[../src/platform.ts#getManagedListenerSnapshot]]
+
+![[../src/resource-monitor.ts#sampleManagedResources]]
+
 ## The guard and the boot entry
 
 ![[services/guard.md]]

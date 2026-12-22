@@ -247,6 +247,25 @@ unix("a start script that ends with exec stays under control", async () => {
   expect(matching("sleep 4103")).toEqual([]);
 });
 
+unix("ports and memory include the processes a service starts", async () => {
+  const portFile = join(root, "port.txt");
+  script("listener", `const s=Bun.serve({port:0,hostname:'127.0.0.1',fetch:()=>new Response('x')});require('fs').writeFileSync(${JSON.stringify(portFile)},String(s.port));`);
+  const p = await b.start({
+    name: "parent",
+    command: script("parent", `Bun.spawn([process.execPath,${JSON.stringify(join(root, "listener.js"))}]);${IDLE}`),
+    cwd: root,
+  });
+  const port = Number(await until("port", () => existsSync(portFile) && readFileSync(portFile, "utf8")));
+  const seen = (await b.get("parent"))!;
+  expect(seen.pid).toBe(p.pid);
+  expect(seen.ports).toEqual([port]);
+  const row = (await b.resources()).find((item) => item.name === "parent")!;
+  expect(row.ports).toEqual([port]);
+  const own = Number(Bun.spawnSync(["ps", "-o", "rss=", "-p", String(p.pid)]).stdout.toString()) * 1024;
+  expect(row.memory).toBeGreaterThan(own * 1.2);
+  await b.stop("parent");
+});
+
 unix("the same SDK works through a separate bgrun process", async () => {
   process.env.BGRUN_DB = db;
   const remote = createBgrun({ user: userInfo().username, home });

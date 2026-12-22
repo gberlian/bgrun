@@ -12,4 +12,5 @@
 - Changed: guarded services no longer inherit the variables of the shell that started them.
 - Changed: the bgrun home and database are readable only by their user.
 - Fix: looking at a crashed guarded service no longer keeps the guard from restarting it.
+- Fix: ports, CPU and memory of a service include the processes it starts, such as the server behind `bun run start`.
 - Kept: Windows port-inheritance fix.
