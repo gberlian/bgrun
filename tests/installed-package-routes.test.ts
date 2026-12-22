@@ -105,7 +105,6 @@ afterAll(() => {
     if (runtimeMod?.dbPath) rmSync(runtimeMod.dbPath, { force: true });
   } catch {}
 
-  delete process.env.BGRUN_DB;
   delete process.env.BGRUN_DISABLE_LEGACY_MIGRATION;
 
   try {
