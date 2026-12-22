@@ -122,7 +122,7 @@ sandboxed('an isolated service outlives the command and the guard that started i
   const copies = () => Bun.spawnSync(['pgrep', '-fx', 'sleep 4206']).stdout.toString().trim().split('\n').filter(Boolean).length;
   const cli = Bun.spawnSync(
     [process.execPath, join(import.meta.dir, '../src/index.ts'), '--home', home, '--no-config', '--name', 'stay', '--directory', root, '--command', 'sleep 4206', '--read-only', '--guard'],
-    { env: { ...process.env }, stdout: 'pipe', stderr: 'pipe' },
+    { env: { ...process.env, BGRUN_DB: db }, stdout: 'pipe', stderr: 'pipe' },
   );
   expect([cli.exitCode, cli.stderr.toString()]).toEqual([0, '']);
   const first = (await b.get('stay'))!.pid!;
