@@ -456,7 +456,7 @@ eval "$(bgrun envit --shell sh)"
 
 bgrun keeps lifecycle state deliberately small. The registry stores durable process intent plus the last known ownership proof (`pid` + process birth identity). Running/stopped state is derived from the operating system rather than persisted as a second source of truth.
 
-Every start, restart, stop, and delete is serialized by a per-process filesystem lock. Before bgrun terminates a registered PID, it verifies the recorded birth identity still matches. If ownership cannot be proven, bgrun refuses the destructive action instead of risking an unrelated process.
+Every start, restart, stop, and delete is serialized by a per-process filesystem lock. Before bgrun terminates a registered PID, it verifies that the recorded birth identity still matches and that this bgrun home started the process: by the home marker in its environment, or for services of older versions by the start history or the log files it writes to. A matching command or folder is never enough. If ownership cannot be proven, bgrun refuses the destructive action instead of risking an unrelated process.
 
 Start and restart own the spawned child until startup verification and registry replacement succeed. If verification or registration fails, bgrun cleans up that locally-owned child. Configuration restarts rebuild the effective environment from the persisted config path and environment intent metadata.
 

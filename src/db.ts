@@ -318,8 +318,13 @@ export function getProcessHistory(name: string, limit = 50): History[] {
     .history.select()
     .where({ process_name: name })
     .orderBy("timestamp", "desc")
+    .orderBy("id", "desc")
     .limit(limit)
     .all();
+}
+/** The PID of the last start this bgrun home made itself. */
+export function lastStartedPid(name: string): number | undefined {
+  return getProcessHistory(name).find((entry) => entry.event === "start" || entry.event === "restart")?.pid;
 }
 export function addHistoryEntry(
   processName: string,

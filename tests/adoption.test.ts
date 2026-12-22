@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { createBgrun } from '../src/api';
 import { writeBootScript } from '../src/boot';
+import { getProcess, updateProcessOwnership } from '../src/db';
 import { stopGuard } from '../src/guard-service';
 import { getProcessBirthId } from '../src/process-identity';
 import { resolveBgrunRuntime, withBgrunRuntime } from '../src/runtime-context';
@@ -208,6 +209,73 @@ unix('restarting a service never touches the same service of another bgrun home'
   await b.stop('twin');
   expect(alive(twin.pid!)).toBe(true);
   await other.stop('twin');
+});
+
+unix('a record that points at a service of another bgrun home never stops that service', async () => {
+  const other = createBgrun({ home: join(root, 'other'), db: join(root, 'other', 'bgrun.sqlite') });
+  const options = { name: 'pointed', command: 'bun worker.js', cwd: app, detached: true };
+  const twin = await other.start(options);
+  await b.start(options);
+  for (const act of ['stop', 'restart', 'remove'] as const) {
+    await b.stop('pointed');
+    inHome(() => updateProcessOwnership('pointed', twin.pid!, getProcessBirthId(twin.pid!)));
+    await b[act]('pointed');
+    expect([act, alive(twin.pid!)]).toEqual([act, true]);
+  }
+  expect((await other.get('pointed'))!.pid).toBe(twin.pid);
+  await other.stop('pointed');
+  expect(alive(twin.pid!)).toBe(false);
+});
+
+unix('a process without a home marker is stopped only with proof that this home started it', async () => {
+  const name = 'unmarked';
+  await b.start({ name, command: 'bun worker.js', cwd: app, detached: true });
+  await b.stop(name);
+  const ownLog = inHome(() => getProcess(name))!.stdout_path;
+  mkdirSync(join(root, 'older'), { recursive: true });
+  const launch = (log: string) => {
+    const fd = openSync(log, 'a');
+    const child = Bun.spawn(['bun', 'worker.js'], {
+      cwd: app, env: { ...process.env, BGR_PROCESS_NAME: name, BGR_PROCESS_OWNER: undefined }, stdin: 'ignore', stdout: fd, stderr: fd, detached: true,
+    });
+    closeSync(fd);
+    started.push(child.pid);
+    inHome(() => updateProcessOwnership(name, child.pid, getProcessBirthId(child.pid)));
+    return child.pid;
+  };
+  const sibling = launch(join(root, 'older', `${name}-out.txt`));
+  await b.restart(name);
+  expect(alive(sibling)).toBe(true);
+  await b.stop(name);
+  const unclear = launch(join(root, 'older', 'elsewhere.log'));
+  await expect(b.stop(name)).rejects.toThrow('Cannot prove ownership');
+  await expect(b.restart(name)).rejects.toThrow('Cannot prove ownership');
+  expect(alive(unclear)).toBe(true);
+  // The other home's service has died, but a child it started still runs.
+  const leader = Bun.spawn(['/bin/sh', '-c', 'bun worker.js >/dev/null 2>&1 & echo $!; wait'], {
+    cwd: app, env: { ...process.env, BGR_PROCESS_NAME: name, BGR_PROCESS_OWNER: undefined }, stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', detached: true,
+  });
+  const orphan = Number(new TextDecoder().decode((await leader.stdout.getReader().read()).value));
+  started.push(leader.pid, orphan);
+  inHome(() => updateProcessOwnership(name, leader.pid, getProcessBirthId(leader.pid)));
+  process.kill(leader.pid, 'SIGKILL');
+  await leader.exited;
+  await b.stop(name);
+  expect(alive(orphan)).toBe(true);
+  const own = launch(ownLog);
+  await b.stop(name);
+  await until('own process to stop', () => !alive(own));
+  for (const pid of [sibling, unclear, orphan]) process.kill(pid, 'SIGKILL');
+});
+
+unix('a service can be restarted right after it was killed', async () => {
+  const first = await b.start({ name: 'killed', command: 'bun worker.js', cwd: app, detached: true });
+  await b.get('killed');
+  process.kill(first.pid!, 'SIGKILL');
+  await until('exit', () => !alive(first.pid!));
+  const second = await b.restart('killed');
+  expect(alive(second.pid!)).toBe(true);
+  await b.stop('killed');
 });
 
 unix('a detached service stays detached after a restart', async () => {

@@ -1,6 +1,7 @@
 import { parseEnvString } from './env';
 import { serviceOwnerId } from './service-owner';
-import { descendantsOf, endProcessTree, readProcessTable, readServiceMarkers } from './process-tree';
+import { basename } from 'node:path';
+import { descendantsOf, endProcessTree, processOutputs, readProcessTable, readServiceMarkers } from './process-tree';
 import { spawnProcess } from "./process-spawn";
 /**
  * Cross-platform utility functions for BGR
@@ -370,6 +371,30 @@ async function isAdoptedPid(name: string, pid: number): Promise<boolean> {
   return proc?.pid === pid && Boolean(parseEnvString(proc.env).BGR_ADOPTED);
 }
 
+/**
+ * Older versions left no home marker, and macOS hides the environment of its own programs.
+ * Then this home's last recorded start, or its log files open in the process, prove ownership.
+ */
+async function proveUnmarkedProcess(name: string, pid: number): Promise<"own" | "other" | "unproved"> {
+  const { getProcess, lastStartedPid } = await import('./db');
+  const proc = getProcess(name);
+  // Not saved yet: the caller has just started it.
+  if (proc?.pid !== pid) return "own";
+  if (lastStartedPid(name) === pid) return "own";
+  const real = (path: string) => {
+    try {
+      return fs.realpathSync(path);
+    } catch {
+      return path;
+    }
+  };
+  const logs = [proc.stdout_path, proc.stderr_path].filter(Boolean).map(real);
+  const outputs = processOutputs(pid);
+  if (outputs.some((path) => logs.includes(path))) return "own";
+  const names = new Set(logs.map((path) => basename(path)));
+  return outputs.some((path) => names.has(basename(path))) ? "other" : "unproved";
+}
+
 export async function inspectManagedProcess(
   pid: number,
   processName: string,
@@ -392,9 +417,30 @@ export async function inspectManagedProcess(
   if (!startIdentity) return "unknown";
 
   const currentIdentity = getProcessBirthId(pid, startIdentity);
-  if (!currentIdentity) return "unknown";
+  if (!currentIdentity) {
+    // The process may have exited after the remembered "running" answer.
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") {
+        clearProcessRunningCache(pid);
+        return "dead";
+      }
+    }
+    return "unknown";
+  }
   if (currentIdentity !== startIdentity) return "mismatch";
   if (isWindows()) return "alive";
+
+  // A record may hold the PID of the same service in another bgrun home; its start time then matches too.
+  if (!(await isAdoptedPid(processName, pid))) {
+    const owner = readServiceMarkers([pid]).get(pid)?.owner;
+    if (owner && owner !== serviceOwnerId()) return "mismatch";
+    if (!owner) {
+      const proof = await proveUnmarkedProcess(processName, pid);
+      if (proof !== "own") return proof === "other" ? "mismatch" : "unknown";
+    }
+  }
 
   if (process.platform !== "linux") {
     // No /proc on macOS/BSD: a matching start time already proves identity.

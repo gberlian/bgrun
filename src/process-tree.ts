@@ -91,6 +91,25 @@ export function processCwd(pid: number): string | null {
   }
 }
 
+/** The files a process writes its output and errors to. */
+export function processOutputs(pid: number): string[] {
+  if (process.platform === 'linux') {
+    return [1, 2].flatMap((fd) => {
+      try {
+        const path = readlinkSync(`/proc/${pid}/fd/${fd}`);
+        return path.startsWith('/') ? [path] : [];
+      } catch {
+        return [];
+      }
+    });
+  }
+  const output = Bun.spawnSync(['lsof', '-a', '-p', String(pid), '-d', '1,2', '-Fn'], {
+    stdout: 'pipe',
+    stderr: 'ignore',
+  }).stdout.toString();
+  return [...output.matchAll(/^n([/].*)$/gm)].map((match) => match[1]!);
+}
+
 /** run is the id of one start; empty for services started by an older bgrun. */
 export type ServiceMarker = { name: string; owner: string; run: string };
 
@@ -305,11 +324,14 @@ export async function endLeftovers(
     .filter((pid) => !own.has(pid) && !registered.has(pid));
   const markers = readServiceMarkers(group);
   const owner = serviceOwnerId();
+  // Children without a home marker are ours only if this home started the dead process.
+  const { lastStartedPid } = await import('./db');
+  const ownStart = lastStartedPid(name) === deadPid;
   const leftovers = group.filter((pid) => {
     // An adopted service has no marker of its own; its group and working folder identify it.
     if (adoptedCwd) return processCwd(pid) === adoptedCwd;
     const marker = markers.get(pid);
-    return marker?.name === name && (!marker.owner || marker.owner === owner);
+    return marker?.name === name && (marker.owner ? marker.owner === owner : ownStart);
   });
   if (leftovers.length) await endProcesses(leftovers, false, timeoutMs);
   return ended + leftovers.length;

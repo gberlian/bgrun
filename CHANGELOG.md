@@ -15,6 +15,8 @@
 - Fix: ports, CPU and memory of a service include the processes it starts, such as the server behind `bun run start`.
 - SDK: `adopt` puts a running service under bgrun without a restart: `expect` proves the process, the other options are saved for the next start. `release` forgets a service without stopping it. `start({ name })` starts a stopped service with everything saved.
 - Fix: restarting a service no longer ends the same service of another bgrun home.
+- Fix: stop, restart and remove refuse a process that this bgrun home cannot prove it started, also when an older version saved the PID of another home's service.
+- Fix: a service can be restarted right after it was killed.
 - Fix: `detached` is kept at later restarts.
 - Fix: on macOS, stopping a service wrapped in a system shell also ends the server behind it.
 - Fix: on macOS, a changed time zone or language no longer makes running services look stopped.
