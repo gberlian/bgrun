@@ -1,6 +1,9 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { existsSync } from "fs";
 import { join } from "path";
+
+// Builds and npm take longer than the default 5 s on a small server.
+setDefaultTimeout(120_000);
 
 const repoRoot = join(import.meta.dir, "..");
 

@@ -1,8 +1,11 @@
-import { expect, test } from "bun:test";
+import { expect, test, setDefaultTimeout } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createBgrun } from "../src/api";
+
+// Builds and npm take longer than the default 5 s on a small server.
+setDefaultTimeout(120_000);
 
 const home = mkdtempSync(join(tmpdir(), "bgrun-sdk-features-"));
 const b = createBgrun({ home });

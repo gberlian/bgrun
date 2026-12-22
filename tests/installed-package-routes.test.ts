@@ -11,7 +11,7 @@ import { join } from "path";
 import { tmpdir } from "os";
 import { pathToFileURL } from "url";
 
-setDefaultTimeout(20_000);
+setDefaultTimeout(180_000);
 
 const repoRoot = join(import.meta.dir, "..");
 const tempRoot = mkdtempSync(join(tmpdir(), "bgrun-packaged-routes-"));

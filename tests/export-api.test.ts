@@ -1,7 +1,10 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { mkdirSync, rmSync } from "fs";
 import { writeFile } from "fs/promises";
 import { join } from "path";
+
+// Builds and npm take longer than the default 5 s on a small server.
+setDefaultTimeout(120_000);
 
 const testDbName = `bgrun-export-api-${Date.now()}.sqlite`;
 process.env.BGRUN_DB = testDbName;
