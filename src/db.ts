@@ -88,7 +88,7 @@ function createDatabase(): ProcessDatabase {
   ) {
     const migrated = migrateLegacyDatabase(legacyDbPath, activeDbPath);
     if (migrated)
-      console.log(
+      console.error(
         `[bgrun] Migrated database: ${legacyDbPath} → ${activeDbPath}`,
       );
   }

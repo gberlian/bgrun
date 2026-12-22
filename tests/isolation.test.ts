@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Database } from 'bun:sqlite';
 import { createBgrun } from '../src/api';
 import { resolveBgrunRuntime, withBgrunRuntime } from '../src/runtime-context';
 import { stopGuard } from '../src/guard-service';
@@ -115,4 +116,46 @@ process.on('SIGTERM', async () => { await Bun.sleep(500); fs.writeFileSync('${da
   await b.stop('box');
   expect(text(join(data, 'clean'))).toBe('yes');
   expect(running(join(root, 'app.js'))).toBe(false);
+});
+
+sandboxed('an isolated service outlives the command and the guard that started it', async () => {
+  const copies = () => Bun.spawnSync(['pgrep', '-fx', 'sleep 4206']).stdout.toString().trim().split('\n').filter(Boolean).length;
+  const cli = Bun.spawnSync(
+    [process.execPath, join(import.meta.dir, '../src/index.ts'), '--home', home, '--no-config', '--name', 'stay', '--directory', root, '--command', 'sleep 4206', '--read-only', '--guard'],
+    { env: { ...process.env }, stdout: 'pipe', stderr: 'pipe' },
+  );
+  expect([cli.exitCode, cli.stderr.toString()]).toEqual([0, '']);
+  const first = (await b.get('stay'))!.pid!;
+  await Bun.sleep(1_000);
+  expect(await b.get('stay')).toMatchObject({ status: 'running', pid: first });
+
+  process.kill(first, 'SIGKILL');
+  let second = first;
+  for (let i = 0; i < 100 && second === first; i++) {
+    await Bun.sleep(200);
+    const row = await b.get('stay');
+    if (row?.status === 'running' && row.pid) second = row.pid;
+  }
+  expect(second).not.toBe(first);
+  expect(copies()).toBe(1);
+  process.kill((await b.guardStatus()).pid!, 'SIGKILL');
+  await Bun.sleep(1_000);
+  expect(await b.get('stay')).toMatchObject({ status: 'running', pid: second });
+  await b.stop('stay');
+  expect(copies()).toBe(0);
+});
+
+unix('the notice about a migrated database stays out of the output of a job', () => {
+  const account = join(root, 'account');
+  mkdirSync(join(account, '.bgr'), { recursive: true });
+  const legacy = new Database(join(account, '.bgr', 'bgr_v2.sqlite'));
+  legacy.exec('CREATE TABLE records(value TEXT)');
+  legacy.close();
+  const { BGRUN_HOME: _h, BGRUN_DB: _d, DB_NAME: _n, ...env } = process.env;
+  const cli = Bun.spawnSync(
+    [process.execPath, join(import.meta.dir, '../src/index.ts'), 'job', '--directory', root, '--', '/bin/sh', '-c', 'echo hi'],
+    { env: { ...env, HOME: account }, stdout: 'pipe', stderr: 'pipe' },
+  );
+  expect(cli.stderr.toString()).toContain('Migrated database');
+  expect([cli.exitCode, cli.stdout.toString()]).toEqual([0, 'hi\n']);
 });

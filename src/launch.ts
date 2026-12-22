@@ -41,8 +41,9 @@ function sandboxArgv(env: Record<string, string>, directory: string): string[] {
   for (const path of writable) mounts.push({ path, argv: ['--bind', path, path] });
   // Outer folders first: a hidden folder inside a writable one stays hidden, and a writable one inside a hidden one stays visible.
   mounts.sort((x, y) => x.path.length - y.path.length);
+  // No --die-with-parent: the service must outlive the command or guard that started it.
   return [
-    Bun.which('bwrap')!, '--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc', '--die-with-parent',
+    Bun.which('bwrap')!, '--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc',
     ...mounts.flatMap((mount) => mount.argv),
     '--chdir', directory, '--',
   ];
