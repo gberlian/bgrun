@@ -19,6 +19,7 @@ export function migrateLegacyDatabase(
   try {
     const reservation = openSync(snapshot, "wx", 0o600);
     closeSync(reservation);
+    rmSync(snapshot, { force: true });
     const source = new Database(sourcePath, { readonly: true });
     try {
       source.exec("PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;");

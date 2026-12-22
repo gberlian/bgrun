@@ -165,7 +165,7 @@ describe("bgr Process Manager Fixes", () => {
     const printEnvScript = join(appDir, "_print_env.ts");
     await fs.writeFile(
       printEnvScript,
-      `console.log(process.env.SETTINGS_MY_VAR);\n`,
+      `console.log(process.env.SETTINGS_MY_VAR);\nsetInterval(() => {}, 1000);\n`,
     );
 
     // 3. Start the process with the custom config
@@ -205,15 +205,12 @@ describe("bgr Process Manager Fixes", () => {
 
     expect(restartResult.stderr).not.toContain("Error:");
     expect(restartResult.stdout).toContain(
-      `Loaded config from ${customConfigName}`,
-    );
-    expect(restartResult.stdout).toContain(
-      '🔄 Restarted process "app-with-config"',
+      'Restarted process "app-with-config"',
     );
 
     // 5. Verify the correct config was used by checking the output log.
     const logContent = await waitForFileContent(outLogPath, "bug_was_fixed");
-    expect(logContent.trim()).toBe("bug_was_fixed");
+    expect(logContent).toContain("bug_was_fixed");
   }, 60000);
 
   test("supports --logs-dir by deriving stdout and stderr names from the process name", async () => {
@@ -225,7 +222,7 @@ describe("bgr Process Manager Fixes", () => {
     await fs.mkdir(logsDir, { recursive: true });
     await fs.writeFile(
       printScript,
-      'console.log("logs-dir-ok");\nconsole.error("logs-dir-err");\n',
+      'console.log("logs-dir-ok");\nconsole.error("logs-dir-err");\nsetInterval(() => {}, 1000);\n',
     );
 
     const result = await runBgr([

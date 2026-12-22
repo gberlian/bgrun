@@ -89,8 +89,11 @@ describe("legacy DB migration guard", () => {
   test("still migrates legacy DB by default", async () => {
     const testDbPath = setFreshTestDbName();
     delete process.env.BGRUN_DISABLE_LEGACY_MIGRATION;
-    (await importFreshDbModule({ silenceLogs: true })).getDb();
-    expect(existsSync(testDbPath)).toBe(true);
+    const rc = await import("../src/runtime-context");
+    const rt = rc.resolveBgrunRuntime({ db: process.env.BGRUN_DB });
+    const mod = await importFreshDbModule({ silenceLogs: true });
+    rc.withBgrunRuntime(rt, () => mod.getDb());
+    expect(existsSync(rt.dbPath)).toBe(true);
     const db = new Database(testDbPath);
     const marker = db
       .query(`SELECT value FROM legacy_marker LIMIT 1`)

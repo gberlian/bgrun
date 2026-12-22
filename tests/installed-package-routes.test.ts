@@ -52,7 +52,7 @@ beforeAll(async () => {
   await runCommand(["bun", "run", "build"], repoRoot);
 
   const packed = await runCommand(["npm", "pack", "--json", "--ignore-scripts"], repoRoot);
-  const packInfo = JSON.parse(packed.stdout.slice(packed.stdout.lastIndexOf("[\n"))) as Array<{ filename: string }>;
+  const packInfo = JSON.parse(packed.stdout.slice(packed.stdout.indexOf("[\n  {"))) as Array<{ filename: string }>;
   const tarball = join(repoRoot, packInfo[0]!.filename);
 
   mkdirSync(installRoot, { recursive: true });
