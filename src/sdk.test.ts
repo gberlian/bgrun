@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -12,8 +12,15 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+let savedDb: string | undefined;
+afterEach(() => {
+  if (savedDb !== undefined) process.env.BGRUN_DB = savedDb;
+  savedDb = undefined;
+});
+
 describe("createBgrun", () => {
   test("creates isolated lazy instances", async () => {
+    savedDb = process.env.BGRUN_DB;
     delete process.env.BGRUN_DB;
     const a = createBgrun({ home: join(root, "a") });
     const b = createBgrun({ home: join(root, "b"), db: "custom.sqlite" });
