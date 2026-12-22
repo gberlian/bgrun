@@ -77,7 +77,7 @@ function log(message: string): void {
 
 async function isAlive(proc: Process, table: ProcessTable): Promise<boolean> {
   const row = table.get(proc.pid);
-  if (row && !row.zombie && proc.start_identity && getProcessBirthId(proc.pid) === proc.start_identity) return true;
+  if (row && !row.zombie && proc.start_identity && getProcessBirthId(proc.pid, proc.start_identity) === proc.start_identity) return true;
   // Slower check, also for Docker commands and records without a start time.
   return isManagedProcessRunning(proc.pid, proc.name, proc.command, proc.start_identity);
 }

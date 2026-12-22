@@ -1,5 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, readlinkSync } from 'node:fs';
 import { getProcessBirthId } from './process-identity';
+import { serviceOwnerId } from './service-owner';
 
 export type ProcessRow = {
   pid: number;
@@ -76,18 +77,33 @@ export function treeMemoryBytes(
   );
 }
 
-/** The bgrun service name each process carries in its environment, when readable. */
-export function readServiceMarkers(pids: readonly number[]): Map<number, string> {
-  const markers = new Map<number, string>();
+export function processCwd(pid: number): string | null {
+  try {
+    if (process.platform === 'linux') return readlinkSync(`/proc/${pid}/cwd`);
+    const output = Bun.spawnSync(['lsof', '-a', '-p', String(pid), '-d', 'cwd', '-Fn'], {
+      stdout: 'pipe',
+      stderr: 'ignore',
+    }).stdout.toString();
+    return output.match(/^n(.*)$/m)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export type ServiceMarker = { name: string; owner: string };
+
+/** The service name and bgrun home each process carries in its environment, when readable. */
+export function readServiceMarkers(pids: readonly number[]): Map<number, ServiceMarker> {
+  const markers = new Map<number, ServiceMarker>();
   if (!pids.length) return markers;
   const key = 'BGR_PROCESS_NAME=';
   if (process.platform === 'linux') {
     for (const pid of pids) {
       try {
-        const entry = readFileSync(`/proc/${pid}/environ`, 'utf8')
-          .split('\0')
-          .find((item) => item.startsWith(key));
-        if (entry) markers.set(pid, entry.slice(key.length));
+        const entries = readFileSync(`/proc/${pid}/environ`, 'utf8').split(String.fromCharCode(0));
+        const value = (name: string) => entries.find((item) => item.startsWith(name))?.slice(name.length);
+        const name = value(key);
+        if (name) markers.set(pid, { name, owner: value('BGR_PROCESS_OWNER=') ?? '' });
       } catch {}
     }
     return markers;
@@ -98,7 +114,10 @@ export function readServiceMarkers(pids: readonly number[]): Map<number, string>
   ).stdout.toString();
   for (const line of output.split('\n')) {
     const marker = line.match(/ BGR_PROCESS_NAME=(.*?)(?= [A-Za-z_][A-Za-z0-9_]*=|$)/);
-    if (marker) markers.set(parseInt(line.trim(), 10), marker[1]!.trim());
+    if (marker) {
+      const owner = line.match(/ BGR_PROCESS_OWNER=([0-9a-f]+)/)?.[1] ?? '';
+      markers.set(parseInt(line.trim(), 10), { name: marker[1]!.trim(), owner });
+    }
   }
   return markers;
 }
@@ -176,9 +195,13 @@ export async function endProcessTree(
   const candidates = [...new Set([...descendantsOf(table, root), ...group])];
   const markers = readServiceMarkers([root, ...candidates]);
   const skip = new Set(registered);
+  // macOS hides the environment of its own programs, such as /bin/bash; the rest of the group shares it.
+  const rootMarker = markers.get(root) ?? group.map((pid) => markers.get(pid)).find(Boolean);
   for (const pid of candidates) {
     const marker = markers.get(pid);
-    if (marker && marker !== markers.get(root)) skip.add(pid);
+    // bgrun starts every service as the leader of its own group.
+    if (!marker || table.get(pid)?.pgid !== pid) continue;
+    if (marker.name !== rootMarker?.name || marker.owner !== rootMarker?.owner) skip.add(pid);
   }
   skip.delete(root);
   const own = ownAncestry(table);
@@ -198,16 +221,25 @@ export async function endLeftovers(
   deadPid: number,
   registered: ReadonlySet<number>,
   timeoutMs = DEFAULT_STOP_TIMEOUT_MS,
+  adoptedCwd?: string,
 ): Promise<number> {
   if (process.platform === 'win32' || deadPid <= 1) return 0;
   const table = readProcessTable();
+  // The PID belongs to a newer process, and so does its group.
+  if (table.has(deadPid) && !table.get(deadPid)!.zombie) return 0;
   const own = ownAncestry(table);
   const group = [...table.values()]
     .filter((row) => row.pgid === deadPid && !row.zombie)
     .map((row) => row.pid)
     .filter((pid) => !own.has(pid) && !registered.has(pid));
   const markers = readServiceMarkers(group);
-  const leftovers = group.filter((pid) => markers.get(pid) === name);
+  const owner = serviceOwnerId();
+  const leftovers = group.filter((pid) => {
+    // An adopted service has no marker of its own; its group and working folder identify it.
+    if (adoptedCwd) return processCwd(pid) === adoptedCwd;
+    const marker = markers.get(pid);
+    return marker?.name === name && (!marker.owner || marker.owner === owner);
+  });
   if (leftovers.length) await endProcesses(leftovers, false, timeoutMs);
   return leftovers.length;
 }

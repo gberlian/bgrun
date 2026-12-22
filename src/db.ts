@@ -261,6 +261,8 @@ export function updateProcessEnv(name: string, envJson: string) {
   const proc = getProcess(name);
   if (proc) {
     const env = parseEnvString(envJson);
+    const adopted = parseEnvString(proc.env).BGR_ADOPTED;
+    if (adopted) env.BGR_ADOPTED = adopted;
     getDb().process.update(proc.id, {
       env: stringifyEnvString(env),
       env_sources: updateEnvironmentSources(proc, env),

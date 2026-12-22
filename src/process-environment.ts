@@ -24,7 +24,7 @@ function readLayer(value: unknown): Record<string, string> {
 export function readEnvironmentSources(
   record?: EnvironmentRecord | null,
 ): EnvironmentSources {
-  if (!record?.env_sources) {
+  if (!record?.env_sources || record.env_sources === "{}") {
     return {
       version: 1,
       defaults: {},

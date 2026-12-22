@@ -15,6 +15,7 @@ export type {
   LogOptions,
   ManagedProcess,
   ProcessLogs,
+  ProcessProof,
   RestartOptions,
   StartOptions,
 } from "./sdk";

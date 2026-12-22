@@ -30,7 +30,7 @@ export async function cleanupOwnedChild(
   if (!child || !Number.isInteger(child.pid) || child.pid <= 0) return;
 
   if (birth) {
-    const current = getProcessBirthId(child.pid);
+    const current = getProcessBirthId(child.pid, birth);
     if (!current || current !== birth) return;
     await terminate(child.pid, true, birth);
     return;

@@ -18,6 +18,8 @@ const INTERNAL_MANAGED_ENV_KEYS = [
   "BGR_STDERR",
   "BGR_PARENT_NAME",
   "BGR_PROCESS_NAME",
+  "BGR_PROCESS_OWNER",
+  "BGR_ADOPTED",
 ] as const;
 function prependPathEntry(
   existingPath: string | undefined,

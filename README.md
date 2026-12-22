@@ -564,6 +564,7 @@ interface Bgrun {
   resources(options?: ResourceSnapshotOptions): Promise<ResourceSnapshotRow[]>
 
   adopt(options: AdoptOptions): Promise<ManagedProcess>
+  release(name: string): Promise<ManagedProcess>
   history(name: string, options?: { limit?: number }): Promise<HistoryEntry[]>
   guardStatus(): Promise<{ running: boolean; pid: number | null }>
   installBoot(): Promise<BootStatus>
@@ -578,19 +579,41 @@ Low-level database/platform exports remain available for advanced tooling and co
 
 ---
 
-### Groups, adopt and failed starts (4.3.0)
+### Groups and failed starts
 
 ```ts
 const b = createBgrun({ home: "/path/to/home" });
 await b.start({ name: "api", command: "bun", argv: ["bun", "server.ts"], group: "project-1", env: { PORT: "4000" } });
 await b.list({ group: "project-1" });                            // only that group; survives restart
-await b.adopt({ name: "old", pid: 1234, command: "server.ts" }); // register a running process without restarting; throws if the pid is dead or its command line lacks `command`
 await b.stop("api");                                           // ends the whole process tree
 ```
 
 `start`, `ensure` and `restart` also take `guard`, `memoryLimitMb`, `stopTimeoutMs` (default 10 000) and `envFile`. They are kept across restarts.
 
 A start that dies right away throws an error with the exit code and the last stderr lines. Output and error logs are appended and kept across restarts.
+
+### Put a running service under bgrun
+
+```ts
+await b.adopt({
+  name: "web",
+  pid: 1234,
+  expect: { command: "server.ts", cwd: "/srv/web", port: 4000 }, // checked now
+  argv: ["/bin/sh", "-c", "exec bun server.ts --port $PORT"],    // used at the next start
+  cwd: "/srv/web",
+  env: { PORT: "4000" },
+  group: "project-1",
+  stdout: "/srv/web/out.log",
+  stderr: "/srv/web/err.log",
+  guard: true,
+})
+await b.release("web")          // forget it; the process and its logs stay
+await b.start({ name: "web" })  // start a stopped service with everything saved
+```
+
+The process keeps its PID. `adopt` refuses a name or PID that is already registered, a process of another user and any failed `expect`. bgrun cannot read the environment of a running process, so pass what the next start needs in `env` or `envFile`. Turn off whatever restarted the service before. Not available on Windows.
+
+`remove` stops the service and deletes its logs; `release` does neither.
 
 ## Migrating from PM2
 

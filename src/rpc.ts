@@ -7,7 +7,7 @@ const MARK = '@bgrun-rpc ';
 
 const METHODS = [
   'start', 'ensure', 'restart', 'stop', 'remove', 'get', 'list', 'logs', 'resources', 'hostMemory',
-  'adopt', 'history', 'guardStatus', 'bootStatus', 'installBoot', 'removeBoot',
+  'adopt', 'release', 'history', 'guardStatus', 'bootStatus', 'installBoot', 'removeBoot',
 ] as const satisfies readonly (keyof Bgrun)[];
 
 export interface RemoteOptions {

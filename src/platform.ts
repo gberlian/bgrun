@@ -1,3 +1,5 @@
+import { parseEnvString } from './env';
+import { serviceOwnerId } from './service-owner';
 import { descendantsOf, endProcessTree, readProcessTable, readServiceMarkers } from './process-tree';
 import { spawnProcess } from "./process-spawn";
 /**
@@ -361,6 +363,13 @@ export async function isProcessRunning(
 export type ManagedProcessInspection =
   "alive" | "dead" | "unknown" | "mismatch";
 
+/** An adopted process keeps the marker of whatever started it, so its record decides. */
+async function isAdoptedPid(name: string, pid: number): Promise<boolean> {
+  const { getProcess } = await import('./db');
+  const proc = getProcess(name);
+  return proc?.pid === pid && Boolean(parseEnvString(proc.env).BGR_ADOPTED);
+}
+
 export async function inspectManagedProcess(
   pid: number,
   processName: string,
@@ -382,7 +391,7 @@ export async function inspectManagedProcess(
   }
   if (!startIdentity) return "unknown";
 
-  const currentIdentity = getProcessBirthId(pid);
+  const currentIdentity = getProcessBirthId(pid, startIdentity);
   if (!currentIdentity) return "unknown";
   if (currentIdentity !== startIdentity) return "mismatch";
   if (isWindows()) return "alive";
@@ -392,7 +401,7 @@ export async function inspectManagedProcess(
     // Best effort: confirm the name marker via ps -E, never fail on it.
     try {
       const out = Bun.spawnSync(["ps", "-E", "-ww", "-o", "command=", "-p", String(pid)]).stdout.toString();
-      if (out.includes("BGR_PROCESS_NAME=") && !out.includes(`BGR_PROCESS_NAME=${processName}`)) return "mismatch";
+      if (out.includes("BGR_PROCESS_NAME=") && !out.includes(`BGR_PROCESS_NAME=${processName}`) && !(await isAdoptedPid(processName, pid))) return "mismatch";
     } catch {}
     return "alive";
   }
@@ -400,7 +409,7 @@ export async function inspectManagedProcess(
   try {
     const environ = fs.readFileSync(`/proc/${pid}/environ`, "utf8");
     if (environ.includes(`BGR_PROCESS_NAME=${processName}\0`)) return "alive";
-    return environ.includes("BGR_PROCESS_NAME=") ? "mismatch" : "alive";
+    return environ.includes("BGR_PROCESS_NAME=") && !(await isAdoptedPid(processName, pid)) ? "mismatch" : "alive";
   } catch {
     return "unknown";
   }
@@ -584,7 +593,7 @@ export async function terminateProcess(
 ): Promise<void> {
   if (!Number.isInteger(pid) || pid <= 0) return;
   if (startIdentity) {
-    const currentIdentity = getProcessBirthId(pid);
+    const currentIdentity = getProcessBirthId(pid, startIdentity);
     if (!currentIdentity || currentIdentity !== startIdentity) {
       throw new Error(`PID ${pid} ownership changed before termination`);
     }
@@ -618,7 +627,7 @@ export async function terminateProcess(
   await Bun.sleep(force ? 150 : 500);
   clearProcessRunningCache(pid);
   if (startIdentity) {
-    const currentIdentity = getProcessBirthId(pid);
+    const currentIdentity = getProcessBirthId(pid, startIdentity);
     if (!currentIdentity || currentIdentity !== startIdentity) return;
   }
   if (!(await isProcessRunning(pid))) return;
@@ -869,7 +878,7 @@ async function findMarkedGroupLeader(
       .map((row) => row.pid);
     const found: number[] = [];
     for (const [pid, marker] of readServiceMarkers(leaders)) {
-      if (marker !== processName) continue;
+      if (marker.name !== processName || marker.owner !== serviceOwnerId()) continue;
       if (command && !(await isProcessRunning(pid, command))) continue;
       if (workdir) {
         const out = Bun.spawnSync(["lsof", "-a", "-p", String(pid), "-d", "cwd", "-Fn"]).stdout.toString();
@@ -884,8 +893,8 @@ async function findMarkedGroupLeader(
 }
 
 /**
- * Find a live bgrun service that is not registered, by its exact BGR_PROCESS_NAME
- * marker, command and working folder. Unix only.
+ * Find a live service of this bgrun home that is not registered, by its exact name
+ * and home markers, command and working folder. Unix only.
  */
 export async function findManagedProcessPid(
   processName: string,
@@ -914,6 +923,7 @@ export async function findManagedProcessPid(
       try {
         const environ = fs.readFileSync(`/proc/${pid}/environ`, "utf8");
         if (!environ.includes(marker)) continue;
+        if (readServiceMarkers([pid]).get(pid)?.owner !== serviceOwnerId()) continue;
         if (cwd && fs.readlinkSync(`/proc/${pid}/cwd`) !== cwd)
           continue;
         if (command && !(await isProcessRunning(pid, command))) continue;

@@ -1,5 +1,6 @@
-import { join, resolve } from "node:path";
-import { getProcessHistory, replaceProcess, updateProcessEnv } from "./db";
+import { resolve } from "node:path";
+import { getProcessHistory, updateProcessEnv } from "./db";
+import { adoptProcess, releaseProcess, type AdoptOptions } from "./adoption";
 import { bootStatus, installBoot, removeBoot, type BootStatus } from "./boot";
 import { parseMemoryLimitMb } from "./guard-policy";
 import { ensureGuard, getGuardStatus } from "./guard-service";
@@ -11,8 +12,6 @@ import {
   type ServiceOptions,
 } from "./service-settings";
 import { syncProcessWatcher } from "./watcher";
-import { getProcessBirthId } from "./process-identity";
-import { isProcessRunning } from "./platform";
 import { getCurrentProcesses, getProcess, type Process } from "./db";
 import { runProcess } from "./commands/run";
 import { parseManagedCommand, validateManagedArgv } from "./managed-command";
@@ -39,12 +38,15 @@ import {
   type ResolvedBgrunRuntime,
 } from "./runtime-context";
 
+export type { AdoptOptions, ProcessProof } from "./adoption";
+
 /** With host or user, every call runs on that machine or as that user. */
 export interface BgrunOptions extends BgrunRuntimeOptions, RemoteOptions {}
 
 export interface StartOptions extends ServiceOptions {
   name: string;
-  command: string;
+  /** Leave out to start a stopped service with everything saved for it. */
+  command?: string;
   cwd?: string;
   env?: Record<string, string>;
   config?: string;
@@ -75,16 +77,6 @@ export interface RestartOptions extends ServiceOptions {
   detached?: boolean;
 }
 
-export interface AdoptOptions {
-  name: string;
-  pid: number;
-  command?: string;
-  cwd?: string;
-  group?: string;
-  stdout?: string;
-  stderr?: string;
-}
-
 export interface ListOptions {
   group?: string;
   status?: "running" | "stopped";
@@ -113,6 +105,8 @@ export interface ManagedProcess {
   group: string | null;
   parent: string | null;
   guarded: boolean;
+  /** Taken over while running, and not yet restarted by bgrun. */
+  adopted: boolean;
   memoryLimitMb: number | null;
   stopTimeoutMs: number;
   envFile: string | null;
@@ -138,8 +132,10 @@ export interface Bgrun {
   logs(name: string, options?: LogOptions): Promise<ProcessLogs>;
   resources(options?: ResourceSnapshotOptions): Promise<ResourceSnapshotRow[]>;
   hostMemory(): Promise<HostMemorySnapshot>;
-  /** Register an already-running process without restarting it. If command is given it must appear in the process command line. */
+  /** Put a running process under bgrun without touching it. Refuses a registered name or PID and any failed check. */
   adopt(options: AdoptOptions): Promise<ManagedProcess>;
+  /** Forget a service and leave its process and log files alone. Returns its last state. */
+  release(name: string): Promise<ManagedProcess>;
   /** Newest first: starts, restarts by the guard with their reason, guard changes. */
   history(name: string, options?: { limit?: number }): Promise<HistoryEntry[]>;
   guardStatus(): Promise<{ running: boolean; pid: number | null }>;
@@ -222,6 +218,7 @@ class BgrunClient implements Bgrun {
         group: env.BGR_GROUP || null,
         parent: env.BGR_PARENT_NAME || env.BGRUN_PARENT_NAME || null,
         guarded: env.BGR_KEEP_ALIVE === "true",
+        adopted: Boolean(env.BGR_ADOPTED),
         memoryLimitMb: parseMemoryLimitMb(env) || null,
         stopTimeoutMs: stopTimeoutOf(env),
         envFile: env.BGR_ENV_FILE || null,
@@ -240,10 +237,17 @@ class BgrunClient implements Bgrun {
 
   async ensure(options: StartOptions): Promise<ManagedProcess> {
     return this.run(async () => {
+      const existing = getProcess(options.name);
+      if (existing && !options.command && !options.argv)
+        options = {
+          ...options,
+          command: existing.command,
+          argv: existing.argv ? JSON.parse(existing.argv) : undefined,
+          cwd: options.cwd ?? existing.workdir,
+        };
       // Refuse an invalid command before touching a running service.
       if (options.argv) validateManagedArgv(options.argv);
       else parseManagedCommand(options.command ?? "");
-      const existing = getProcess(options.name);
       if (!existing) return this.start(options);
 
       const current = await this.describe(existing);
@@ -335,27 +339,11 @@ class BgrunClient implements Bgrun {
   }
 
   async adopt(options: AdoptOptions): Promise<ManagedProcess> {
-    return this.run(async () => {
-      const { pid, name } = options;
-      if (!Number.isInteger(pid) || pid <= 0 || !(await isProcessRunning(pid)))
-        throw new Error(`PID ${pid} is not running`);
-      const line = Bun.spawnSync(["ps", "-o", "command=", "-p", String(pid)]).stdout.toString().trim();
-      if (options.command && !line.includes(options.command))
-        throw new Error(`PID ${pid} is not the expected process (command line: ${line})`);
-      const birth = getProcessBirthId(pid);
-      if (!birth) throw new Error(`Cannot read the start time of PID ${pid}`);
-      const home = this.runtime.home;
-      replaceProcess({
-        name, pid, command: options.command ?? line,
-        workdir: resolve(options.cwd || process.cwd()),
-        env: options.group ? `BGR_GROUP=${options.group}` : "",
-        env_sources: "{}", configPath: "",
-        stdout_path: resolve(options.stdout || join(home, `${name}-out.txt`)),
-        stderr_path: resolve(options.stderr || join(home, `${name}-err.txt`)),
-        start_identity: birth, argv: "",
-      } as any);
-      return this.describe(getProcess(name)!);
-    });
+    return this.run(async () => this.describe(await adoptProcess(options)));
+  }
+
+  async release(name: string): Promise<ManagedProcess> {
+    return this.run(() => releaseProcess(name, (proc) => this.describe(proc)));
   }
 
   async history(name: string, options: { limit?: number } = {}): Promise<HistoryEntry[]> {

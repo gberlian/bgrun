@@ -171,7 +171,14 @@ export async function stopProcess(
 
     const inspection = await inspectForDestructiveOperation(proc);
     if (inspection === "dead" || inspection === "mismatch") {
-      await endLeftovers(name, proc.pid, await getOtherRegisteredPids(proc.pid));
+      const env = parseEnvString(proc.env);
+      await endLeftovers(
+        name,
+        proc.pid,
+        await getOtherRegisteredPids(proc.pid),
+        stopTimeoutOf(env),
+        env.BGR_ADOPTED,
+      );
       clearKnownOwnership(proc);
       return { name, alreadyStopped: true, stoppedChildren };
     }

@@ -80,7 +80,7 @@ function ownerStillActive(owner: ProcessLockOwner | null, path: string): boolean
   if (!owner) return isBeingWritten(path);
   if (!isPidAlive(owner.pid)) return false;
   if (!owner.birth) return true;
-  const currentBirth = getProcessBirthId(owner.pid);
+  const currentBirth = getProcessBirthId(owner.pid, owner.birth);
   if (!currentBirth) return true;
   return currentBirth === owner.birth;
 }

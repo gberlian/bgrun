@@ -47,6 +47,7 @@ import {
   updateEnvironmentSources,
 } from "../process-environment";
 import { readPrivateEnvFile } from "../env-file";
+import { serviceOwnerId } from "../service-owner";
 import { endLeftovers } from "../process-tree";
 import {
   applySettings,
@@ -57,7 +58,7 @@ import {
 
 export { resolveInternalBgrunCommand } from "../internal-command";
 
-function validateName(name: string | undefined): asserts name is string {
+export function validateName(name: string | undefined): asserts name is string {
   const maxBytes = name && isInternalProcessName(name) ? 240 : 160;
   if (
     !name?.trim() ||
@@ -137,6 +138,145 @@ async function updateGitCheckout(directory: string): Promise<boolean> {
   return true;
 }
 
+/** Saved with the settings, so later restarts keep the link or its absence. */
+function setParent(
+  env: Record<string, string>,
+  sources: ReturnType<typeof readEnvironmentSources>,
+  parent: string | null,
+): void {
+  for (const layer of [env, sources.defaults, sources.legacy, sources.overrides]) {
+    delete layer.BGR_PARENT_NAME;
+    delete layer.BGRUN_PARENT_NAME;
+  }
+  if (!parent) return;
+  env.BGR_PARENT_NAME = parent;
+  sources.defaults.BGR_PARENT_NAME = parent;
+  sources.removed = sources.removed.filter((key) => key !== 'BGR_PARENT_NAME');
+}
+
+/** Check the options, fill gaps from the saved record, and return what is saved and started. */
+export async function prepareService(
+  name: string,
+  options: CommandOptions,
+  existing: ReturnType<typeof getProcess>,
+) {
+  const directory = resolve(
+    options.directory || existing?.workdir || process.cwd(),
+  );
+  validateDirectory(directory);
+
+  const rawArgv: unknown =
+    options.argv ??
+    (options.command === undefined && existing?.argv
+      ? JSON.parse(existing.argv)
+      : undefined);
+  if (
+    rawArgv !== undefined &&
+    (!Array.isArray(rawArgv) || rawArgv.some((arg) => typeof arg !== "string"))
+  )
+    throw new Error("argv must be a string array");
+  const label =
+    options.command ??
+    existing?.command ??
+    (rawArgv ? joinCommandArgs(rawArgv as string[]) : "");
+  const command =
+    rawArgv !== undefined ? label : resolveInternalBgrunCommand(label);
+  if (!command.trim() || command.includes("\0"))
+    throw new Error("A nonempty command is required");
+  const spawnArgs =
+    rawArgv !== undefined
+      ? validateManagedArgv(rawArgv as string[])
+      : parseManagedCommand(command);
+
+  const configPath =
+    options.configPath ?? existing?.configPath ?? ".config.toml";
+  const defaults: Record<string, string> = {};
+  if (!existing && !isInternalProcessName(name)) {
+    if (Bun.env.BGR_DEPENDS_ON) {
+      defaults.BGR_DEPENDS_ON = Bun.env.BGR_DEPENDS_ON;
+    }
+    if (Bun.env.BGR_GROUP) defaults.BGR_GROUP = Bun.env.BGR_GROUP;
+    const parent = options.parent?.trim() || Bun.env.BGR_PROCESS_NAME;
+    if (parent && parent !== name && !isInternalProcessName(parent))
+      defaults.BGR_PARENT_NAME = parent;
+  }
+
+  let configEnv: Record<string, string> = {};
+  if (configPath) {
+    const fullPath = resolve(directory, configPath);
+    if (existsSync(fullPath)) {
+      configEnv = await parseConfigFile(fullPath);
+    } else if (options.configPath) {
+      throw new Error(`Config file '${fullPath}' not found`);
+    }
+  }
+
+  // A new env replaces the old one, but not bgrun's own settings of the service.
+  const kept = existing && options.env ? readEnvironmentSources(existing) : null;
+  let { env, sources } = resolveProcessEnvironment(
+    existing,
+    configEnv,
+    kept
+      ? { ...pickSettings({ ...kept.legacy, ...kept.overrides }), ...options.env }
+      : options.env,
+    defaults,
+  );
+  if (options.settings && Object.keys(options.settings).length) {
+    const next = applySettings(env, options.settings);
+    sources = JSON.parse(
+      updateEnvironmentSources(
+        { env: stringifyEnvString(env), env_sources: JSON.stringify(sources) },
+        next,
+      ),
+    );
+    env = next;
+  }
+  const privateEnv = env.BGR_ENV_FILE
+    ? readPrivateEnvFile(resolve(directory, env.BGR_ENV_FILE))
+    : {};
+  if (options.detached || options.parent === null) {
+    setParent(env, sources, null);
+  } else if (options.parent !== undefined) {
+    const parent = options.parent.trim();
+    if (!parent || parent === name || isInternalProcessName(parent)) {
+      throw new Error("Parent must name a different, non-internal process");
+    }
+    setParent(env, sources, parent);
+  }
+  env.BGR_PROCESS_NAME = name;
+  const storedEnv = stringifyEnvString(env);
+
+  const stdoutPath = resolve(
+    options.stdout ||
+      (options.logsDir
+        ? join(options.logsDir, `${name}-out.txt`)
+        : existing?.stdout_path || join(getBgrHome(), `${name}-out.txt`)),
+  );
+  const stderrPath = resolve(
+    options.stderr ||
+      (options.logsDir
+        ? join(options.logsDir, `${name}-err.txt`)
+        : existing?.stderr_path || join(getBgrHome(), `${name}-err.txt`)),
+  );
+  mkdirSync(dirname(stdoutPath), { recursive: true });
+  mkdirSync(dirname(stderrPath), { recursive: true });
+
+  const definition = {
+    name,
+    pid: 0,
+    command,
+    workdir: directory,
+    env: storedEnv,
+    env_sources: JSON.stringify(sources),
+    configPath,
+    stdout_path: stdoutPath,
+    stderr_path: stderrPath,
+    start_identity: "",
+    argv: JSON.stringify(spawnArgs),
+  };
+  return { directory, command, spawnArgs, env, sources, privateEnv, storedEnv, stdoutPath, stderrPath, definition };
+}
+
 export type RunProcessResult = {
   process: NonNullable<ReturnType<typeof getProcess>>;
   restarted: boolean;
@@ -169,108 +309,8 @@ export async function runProcess(
       if (!existing) throw new Error(`No process found named '${name}'`);
       return { process: existing, restarted: false };
     }
-    const directory = resolve(
-      options.directory || existing?.workdir || process.cwd(),
-    );
-    validateDirectory(directory);
-
-    const rawArgv: unknown =
-      options.argv ??
-      (options.command === undefined && existing?.argv
-        ? JSON.parse(existing.argv)
-        : undefined);
-    if (
-      rawArgv !== undefined &&
-      (!Array.isArray(rawArgv) || rawArgv.some((arg) => typeof arg !== "string"))
-    )
-      throw new Error("argv must be a string array");
-    const label =
-      options.command ??
-      existing?.command ??
-      (rawArgv ? joinCommandArgs(rawArgv as string[]) : "");
-    const command =
-      rawArgv !== undefined ? label : resolveInternalBgrunCommand(label);
-    if (!command.trim() || command.includes("\0"))
-      throw new Error("A nonempty command is required");
-    const spawnArgs =
-      rawArgv !== undefined
-        ? validateManagedArgv(rawArgv as string[])
-        : parseManagedCommand(command);
-
-    const configPath =
-      options.configPath ?? existing?.configPath ?? ".config.toml";
-    const defaults: Record<string, string> = {};
-    if (!existing && !isInternalProcessName(name)) {
-      if (Bun.env.BGR_DEPENDS_ON) {
-        defaults.BGR_DEPENDS_ON = Bun.env.BGR_DEPENDS_ON;
-      }
-      if (Bun.env.BGR_GROUP) defaults.BGR_GROUP = Bun.env.BGR_GROUP;
-      const parent = options.parent?.trim() || Bun.env.BGR_PROCESS_NAME;
-      if (parent && parent !== name && !isInternalProcessName(parent))
-        defaults.BGR_PARENT_NAME = parent;
-    }
-
-    let configEnv: Record<string, string> = {};
-    if (configPath) {
-      const fullPath = resolve(directory, configPath);
-      if (existsSync(fullPath)) {
-        configEnv = await parseConfigFile(fullPath);
-      } else if (options.configPath) {
-        throw new Error(`Config file '${fullPath}' not found`);
-      }
-    }
-
-    // A new env replaces the old one, but not bgrun's own settings of the service.
-    const kept = existing && options.env ? readEnvironmentSources(existing) : null;
-    let { env, sources } = resolveProcessEnvironment(
-      existing,
-      configEnv,
-      kept
-        ? { ...pickSettings({ ...kept.legacy, ...kept.overrides }), ...options.env }
-        : options.env,
-      defaults,
-    );
-    if (options.settings && Object.keys(options.settings).length) {
-      const next = applySettings(env, options.settings);
-      sources = JSON.parse(
-        updateEnvironmentSources(
-          { env: stringifyEnvString(env), env_sources: JSON.stringify(sources) },
-          next,
-        ),
-      );
-      env = next;
-    }
-    const privateEnv = env.BGR_ENV_FILE
-      ? readPrivateEnvFile(resolve(directory, env.BGR_ENV_FILE))
-      : {};
-    if (options.detached || options.parent === null) {
-      delete env.BGR_PARENT_NAME;
-      delete env.BGRUN_PARENT_NAME;
-    } else if (options.parent !== undefined) {
-      const parent = options.parent.trim();
-      if (!parent || parent === name || isInternalProcessName(parent)) {
-        throw new Error("Parent must name a different, non-internal process");
-      }
-      env.BGR_PARENT_NAME = parent;
-      delete env.BGRUN_PARENT_NAME;
-    }
-    env.BGR_PROCESS_NAME = name;
-    const storedEnv = stringifyEnvString(env);
-
-    const stdoutPath = resolve(
-      options.stdout ||
-        (options.logsDir
-          ? join(options.logsDir, `${name}-out.txt`)
-          : existing?.stdout_path || join(getBgrHome(), `${name}-out.txt`)),
-    );
-    const stderrPath = resolve(
-      options.stderr ||
-        (options.logsDir
-          ? join(options.logsDir, `${name}-err.txt`)
-          : existing?.stderr_path || join(getBgrHome(), `${name}-err.txt`)),
-    );
-    mkdirSync(dirname(stdoutPath), { recursive: true });
-    mkdirSync(dirname(stderrPath), { recursive: true });
+    const { directory, command, spawnArgs, env, sources, privateEnv, storedEnv, stdoutPath, stderrPath, definition } =
+      await prepareService(name, options, existing);
 
     let observed = existing
       ? await inspectManagedProcess(
@@ -352,20 +392,6 @@ export async function runProcess(
     let registered = false;
     let child: OwnedChild | undefined;
 
-    const definition = {
-      name,
-      pid: 0,
-      command,
-      workdir: directory,
-      env: storedEnv,
-      env_sources: JSON.stringify(sources),
-      configPath,
-      stdout_path: stdoutPath,
-      stderr_path: stderrPath,
-      start_identity: "",
-      argv: JSON.stringify(spawnArgs),
-    };
-
     try {
       errFd = openSync(stderrPath, "a", 0o600);
 
@@ -395,6 +421,7 @@ export async function runProcess(
           existing.pid,
           await getOtherRegisteredPids(existing.pid),
           stopTimeoutOf(parseEnvString(existing.env)),
+          parseEnvString(existing.env).BGR_ADOPTED,
         );
       }
 
@@ -404,7 +431,7 @@ export async function runProcess(
           cwd: directory,
           env: buildManagedProcessEnv(
             env.BGR_KEEP_ALIVE === "true" ? cleanEnvironment() : Bun.env,
-            { ...privateEnv, ...env },
+            { ...privateEnv, ...env, BGR_PROCESS_OWNER: serviceOwnerId() },
             sources.removed,
           ),
           stdin: "ignore",

@@ -5,8 +5,6 @@ export function validateManagedArgv(argv: readonly string[], platform: NodeJS.Pl
   const executable = argv[0].replace(/\\/g, "/").split("/").pop()!.toLowerCase();
   if (platform === "win32" && (["cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe"].includes(executable) || /\.(cmd|bat)$/.test(executable)))
     throw new Error(`Detached Windows shell/batch launches are unsupported because descendant logs may be lost. ${migration}`);
-  if (platform !== "win32" && ["sh", "bash", "zsh", "dash"].includes(executable) && argv.slice(1).some((arg) => arg === "-c" || arg === "-lc"))
-    throw new Error(`Managed shell -c launches are unsupported. ${migration}`);
   return [...argv];
 }
 export function parseManagedCommand(command: string, platform: NodeJS.Platform = process.platform): string[] {

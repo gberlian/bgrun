@@ -28,6 +28,8 @@ flowchart LR
 
 ## Start and restart
 
+![[../src/commands/run.ts#prepareService]]
+
 ![[../src/commands/run.ts#runProcess]]
 
 Private environment file:
@@ -38,6 +40,16 @@ What a guarded service inherits:
 
 ![[../src/service-settings.ts#cleanEnvironment]]
 
+## Take over a running service, and release it
+
+![[../src/adoption.ts#AdoptOptions]]
+
+![[../src/adoption.ts#ProcessProof]]
+
+![[../src/adoption.ts#adoptProcess]]
+
+![[../src/adoption.ts#releaseProcess]]
+
 ## Stop
 
 ![[../src/commands/cleanup.ts#stopProcess]]
@@ -47,6 +59,10 @@ What a guarded service inherits:
 ## Proving that a PID is the service
 
 ![[../src/platform.ts#inspectManagedProcess]]
+
+![[../src/process-identity.ts#getProcessBirthId]]
+
+![[../src/service-owner.ts#serviceOwnerId]]
 
 ![[../src/platform.ts#findManagedProcessPid]]
 
