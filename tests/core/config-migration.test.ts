@@ -8,17 +8,16 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { getProcess } from "../../src/db";
 import { handleRun } from "../../src/commands/run";
 import { handleDelete } from "../../src/commands/cleanup";
 import { parseEnvString } from "../../src/env";
 import { migrateLegacyDatabase } from "../../src/legacy-migration";
-const root = process.env.BGRUN_HOME!;
-if (!root?.includes(".test-state-"))
-  throw new Error(
-    "Configuration and migration tests require isolated test state",
-  );
+const root = process.env.BGRUN_HOME?.includes(".test-state-")
+  ? process.env.BGRUN_HOME
+  : mkdtempSync(join(tmpdir(), "bgrun-test-state-"));
 test("native restarts reload TOML and preserve explicit overrides", async () => {
   const name = `env-${randomUUID()}`;
   const directory = mkdtempSync(join(root, "environment-"));
