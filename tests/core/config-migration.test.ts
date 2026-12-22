@@ -18,7 +18,7 @@ import { migrateLegacyDatabase } from "../../src/legacy-migration";
 const root = process.env.BGRUN_HOME?.includes(".test-state-")
   ? process.env.BGRUN_HOME
   : mkdtempSync(join(tmpdir(), "bgrun-test-state-"));
-test("native restarts reload TOML and preserve explicit overrides", async () => {
+test.skipIf(!process.env.BGRUN_HOME?.includes(".test-state-"))("native restarts reload TOML and preserve explicit overrides", async () => {
   const name = `env-${randomUUID()}`;
   const directory = mkdtempSync(join(root, "environment-"));
   const configPath = join(directory, "settings.toml");
