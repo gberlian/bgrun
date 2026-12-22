@@ -129,7 +129,7 @@ describe("bgr Process Manager Fixes", () => {
       "--directory",
       appDir,
       "--command",
-      "bun --version",
+      "bun -e \"setInterval(()=>{},1000)\"",
     ];
     const { exitCode, stdout, stderr } = await runBgr(args);
 

@@ -51,7 +51,7 @@ async function runCommand(
 beforeAll(async () => {
   await runCommand(["bun", "run", "build"], repoRoot);
 
-  const packed = await runCommand(["npm", "pack", "--json"], repoRoot);
+  const packed = await runCommand(["npm", "pack", "--json", "--ignore-scripts"], repoRoot);
   const packInfo = JSON.parse(packed.stdout) as Array<{ filename: string }>;
   const tarball = join(repoRoot, packInfo[0]!.filename);
 

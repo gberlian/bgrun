@@ -1,10 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { join } from "path";
 
 const repoRoot = join(import.meta.dir, "..");
 
 async function getPackFiles() {
-  const proc = Bun.spawn(["npm", "pack", "--dry-run", "--json"], {
+  const proc = Bun.spawn(["npm", "pack", "--dry-run", "--json", "--ignore-scripts"], {
     cwd: repoRoot,
     stdout: "pipe",
     stderr: "pipe",
@@ -25,6 +25,11 @@ async function getPackFiles() {
 }
 
 describe("published package contents", () => {
+  beforeAll(async () => {
+    const b = Bun.spawn(["bun", "run", "build"], { cwd: repoRoot, stdout: "ignore", stderr: "ignore" });
+    await b.exited;
+  }, 120000);
+
   test("includes dashboard runtime bridge and built runtime artifacts", async () => {
     const files = await getPackFiles();
     expect(files).toContain("dashboard/lib/runtime.ts");

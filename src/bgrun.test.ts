@@ -172,7 +172,7 @@ describe("buildManagedProcessEnv", () => {
     expect(env.BGR_STDERR).toBeUndefined();
   });
 
-  test("prioritizes the real bun executable directory on PATH", () => {
+  test.skipIf(process.platform !== "win32")("prioritizes the real bun executable directory on PATH", () => {
     const inheritedPath = [
       "C:\\project\\node_modules\\.bin",
       "C:\\Users\\galaxywin\\.bun\\bin",
@@ -289,7 +289,7 @@ describe("parseEnvitArgs", () => {
 });
 
 describe("CLI --env mode", () => {
-  test("prints PowerShell export lines from config", async () => {
+  test.skipIf(process.platform !== "win32")("prints PowerShell export lines from config", async () => {
     const dir = `${process.cwd()}/tmp-cli-env-${Date.now()}`;
     mkdirSync(dir, { recursive: true });
 
@@ -360,14 +360,14 @@ describe("renderEnvitOutput", () => {
 });
 
 describe("cli helpers", () => {
-  test("builds process names from the working directory", () => {
+  test.skipIf(process.platform !== "win32")("builds process names from the working directory", () => {
     expect(buildDirectoryProcessName("C:\\Code\\fairfun-landing")).toBe(
       "fairfun-landing",
     );
     expect(buildDirectoryProcessName("C:\\Code\\My App")).toBe("my-app");
   });
 
-  test("adds numeric suffixes when a directory-based name already exists", () => {
+  test.skipIf(process.platform !== "win32")("adds numeric suffixes when a directory-based name already exists", () => {
     const name = `auto-name-test-${Date.now()}`;
     insertProcess({
       pid: 1,

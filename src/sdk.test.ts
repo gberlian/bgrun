@@ -14,6 +14,7 @@ afterAll(() => {
 
 describe("createBgrun", () => {
   test("creates isolated lazy instances", async () => {
+    delete process.env.BGRUN_DB;
     const a = createBgrun({ home: join(root, "a") });
     const b = createBgrun({ home: join(root, "b"), db: "custom.sqlite" });
 
