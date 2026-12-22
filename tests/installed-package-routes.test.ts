@@ -6,7 +6,7 @@ import {
   setDefaultTimeout,
   test,
 } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { pathToFileURL } from "url";
@@ -164,5 +164,44 @@ describe("installed package dashboard routes", () => {
     expect(rows[0]?.event).toBe("deploy");
     expect(rows[0]?.pid).toBe(4242);
     expect(rows[0]?.metadata?.source).toBe("installed-package-test");
+  });
+});
+
+describe("installed package SDK", () => {
+  test.skipIf(process.platform === "win32")("a service taken over by PID can be restarted", async () => {
+    const home = join(realpathSync(tempRoot), "adopt-home");
+    mkdirSync(home);
+    writeFileSync(join(home, "worker.ts"), "setInterval(() => {}, 1000);");
+    writeFileSync(
+      join(installRoot, "adopt.ts"),
+      `import { createBgrun } from "bgrun";
+const home = process.argv[2]!;
+const worker = Bun.spawn(["bun", "worker.ts"], { cwd: home, stdout: "ignore", stderr: "ignore" });
+const b = createBgrun({ home });
+try {
+  await Bun.sleep(500);
+  const adopted = await b.adopt({ name: "probe", pid: worker.pid, command: "bun worker.ts", cwd: home, group: "test" });
+  await b.restart("probe");
+  const after = await b.get("probe");
+  console.log(JSON.stringify({
+    keptPid: adopted.pid === worker.pid,
+    newPid: after!.pid !== worker.pid,
+    status: after!.status,
+    group: after!.group,
+  }));
+} finally {
+  await b.remove("probe").catch(() => {});
+  worker.kill();
+}
+`,
+    );
+    const env = Object.fromEntries(Object.entries(Bun.env).filter(([key]) => !/^BGR(UN)?_/.test(key)));
+    const { stdout } = await runCommand(["bun", "adopt.ts", home], installRoot, env);
+    expect(JSON.parse(stdout.trim().split("\n").at(-1)!)).toEqual({
+      keptPid: true,
+      newPid: true,
+      status: "running",
+      group: "test",
+    });
   });
 });
