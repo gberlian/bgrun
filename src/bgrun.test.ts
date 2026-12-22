@@ -783,6 +783,7 @@ describe("handleRun startup health regression", () => {
 
 describe("SDK child process stop tree", () => {
   test("bgrun --stop parent stops children spawned by the parent through the SDK", async () => {
+    process.env.BGRUN_DB = (await import("./paths")).getDatabasePath();
     const dir = `${process.cwd()}/tmp-sdk-stop-tree-${Date.now()}`;
     const parentName = `sdk-parent-${Date.now()}`;
     const childAName = `${parentName}-child-a`;
