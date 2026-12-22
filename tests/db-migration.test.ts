@@ -74,9 +74,12 @@ describe("legacy DB migration guard", () => {
   test("skips legacy copy when BGRUN_DISABLE_LEGACY_MIGRATION=1", async () => {
     const testDbPath = setFreshTestDbName();
     process.env.BGRUN_DISABLE_LEGACY_MIGRATION = "1";
-    (await importFreshDbModule()).getDb();
-    expect(existsSync(testDbPath)).toBe(true);
-    const db = new Database(testDbPath);
+    const rc = await import("../src/runtime-context");
+    const rt = rc.resolveBgrunRuntime({ db: process.env.BGRUN_DB });
+    const mod = await importFreshDbModule();
+    rc.withBgrunRuntime(rt, () => mod.getDb());
+    expect(existsSync(rt.dbPath)).toBe(true);
+    const db = new Database(rt.dbPath);
     const marker = db
       .query(
         `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'legacy_marker'`,
