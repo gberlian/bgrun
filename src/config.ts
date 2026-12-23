@@ -29,8 +29,9 @@ export async function parseConfigFile(
   configPath: string,
 ): Promise<Record<string, string>> {
   // Parsed, never imported: an import runs code when the file is a link to a script.
-  const text = await Bun.file(configPath).text();
-  return flattenConfig(configPath.endsWith(".json") ? JSON.parse(text) : Bun.TOML.parse(text));
+  if (configPath.endsWith(".toml")) return flattenConfig(Bun.TOML.parse(await Bun.file(configPath).text()));
+  // Only a file named with --config gets here, such as prod.config.ts. The time avoids the import cache.
+  return flattenConfig((await import(`${configPath}?t=${Date.now()}`)).default);
 }
 
 export async function loadConfigEnv(

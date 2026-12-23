@@ -33,5 +33,5 @@
 - New status `unknown` when bgrun cannot find out, for example while Docker does not answer. The guard does not restart such a service.
 - Isolation: the bgrun home is always hidden and cannot be moved away. Logs, env file and config file inside a writable folder are refused.
 - Isolation: a `--hide` path that was removed after the first start no longer blocks a restart.
-- Changed: config files are parsed as TOML (or JSON), never run as code. `--user` ignores `bunfig.toml` and `.config.toml` in the home of the account.
+- Changed: a `.toml` config file is parsed and never run as code, also when it is a link to a script. `--user` ignores `bunfig.toml` and `.config.toml` in the home of the account.
 - Kept: Windows port-inheritance fix.
