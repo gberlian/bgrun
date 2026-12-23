@@ -7,6 +7,7 @@ import { isBootInstalled, writeBootScript } from "../src/boot";
 import { getGuardStatus, stopGuard } from "../src/guard-service";
 import { updateProcessOwnership } from "../src/db";
 import { rotateLogFile } from "../src/log-rotation";
+import { findManagedProcessPid } from "../src/platform";
 import { resolveBgrunRuntime, withBgrunRuntime } from "../src/runtime-context";
 
 // Real processes in a separate bgrun home. The operating system's own boot entries are not touched:
@@ -75,6 +76,13 @@ unix("a crashing service restarts with growing delays, and a stop is respected",
   const at = restarts.map((row) => Date.parse(row.at));
   expect(at[1]! - at[0]!).toBeGreaterThan(800);
   expect(at[2]! - at[1]!).toBeGreaterThan(1_800);
+  // A new service with the same name does not inherit the delay.
+  await b.remove("crash");
+  const since = new Date().toISOString();
+  await b.start({ name: "crash", command: script("crash", "setTimeout(()=>process.exit(1),600)"), cwd: root, guard: true });
+  const fresh = await until("a restart of the new service", async () =>
+    (await b.history("crash")).reverse().find((row) => row.event === "guard_restart" && row.at > since));
+  expect(fresh.details.backoffMs).toBe(1_000);
   await b.stop("crash");
   await Bun.sleep(5_000);
   expect((await b.get("crash"))!.status).toBe("stopped");
@@ -238,6 +246,22 @@ unix("a service whose start was never recorded is found again instead of running
   await b.stop("single");
 });
 
+unix("a child left by a crashed service is not taken for the service", async () => {
+  // The forked shell has the command line, folder and markers of the service itself.
+  writeFileSync(join(root, "fork.sh"), "(while :; do sleep 0.2; done) &\nwhile :; do sleep 0.2; done\n");
+  const first = await b.start({ name: "fork", argv: ["/bin/sh", join(root, "fork.sh")], cwd: root, stopTimeoutMs: 1_000 });
+  process.kill(first.pid!, "SIGKILL");
+  for (const wait of [100, 200]) {
+    await Bun.sleep(wait);
+    expect(await inHome(() => findManagedProcessPid("fork", first.command, root))).toBeNull();
+  }
+  const second = await b.start({ name: "fork" });
+  expect(second.status).toBe("running");
+  expect(second.pid).not.toBe(first.pid);
+  await until("only the two shells of the new start", () => matching(join(root, "fork.sh")).length === 2, 5_000);
+  await b.stop("fork");
+});
+
 unix("a start script that ends with exec stays under control", async () => {
   const wrapper = join(root, "wrapper.sh");
   writeFileSync(wrapper, "exec sleep 4103\n");
@@ -264,6 +288,14 @@ unix("ports and memory include the processes a service starts", async () => {
   expect(row.ports).toEqual([port]);
   const own = Number(Bun.spawnSync(["ps", "-o", "rss=", "-p", String(p.pid)]).stdout.toString()) * 1024;
   expect(row.memory).toBeGreaterThan(own * 1.2);
+  // Processes that end while the ports are read must not hide the ports of other services.
+  await b.start({ name: "restless", argv: ["/bin/sh", "-c", "while :; do sleep 0.02; done"], cwd: root });
+  try {
+    for (let i = 0; i < 15; i++)
+      expect((await b.resources()).find((item) => item.name === "parent")!.ports).toEqual([port]);
+  } finally {
+    await b.stop("restless");
+  }
   await b.stop("parent");
 });
 

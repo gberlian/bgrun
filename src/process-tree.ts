@@ -1,5 +1,5 @@
 import { SYSTEM_FOLDER } from './system-folder';
-import { readFileSync, readlinkSync } from 'node:fs';
+import { existsSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { getProcessBirthId } from './process-identity';
 import { groupMembers, groupOfRun, killGroup, removeGroup, serviceGroupOf } from './service-group';
 import { serviceOwnerId } from './service-owner';
@@ -328,13 +328,17 @@ export async function endLeftovers(
   const markers = readServiceMarkers(group);
   const owner = serviceOwnerId();
   // Children without a home marker are ours only if this home started the dead process.
-  const { lastStartedPid } = await import('./db');
+  const { getProcess, lastStartedPid } = await import('./db');
   const ownStart = lastStartedPid(name) === deadPid;
+  const saved = getProcess(name);
+  const logs = new Set([saved?.stdout_path, saved?.stderr_path].flatMap((path) => (path && existsSync(path) ? [realpathSync(path)] : [])));
   const leftovers = group.filter((pid) => {
     // An adopted service has no marker of its own; its group and working folder identify it.
     if (adoptedCwd) return processCwd(pid) === adoptedCwd;
     const marker = markers.get(pid);
-    return marker?.name === name && (marker.owner ? marker.owner === owner : ownStart);
+    // macOS hides the environment of its own programs, such as /bin/sh. The open log files prove them.
+    if (!marker) return ownStart && processOutputs(pid).some((path) => logs.has(path));
+    return marker.name === name && (marker.owner ? marker.owner === owner : ownStart);
   });
   if (leftovers.length) await endProcesses(leftovers, false, timeoutMs);
   return ended + leftovers.length;

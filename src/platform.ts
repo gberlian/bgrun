@@ -1000,6 +1000,9 @@ export async function findManagedProcessPid(
       try {
         const environ = fs.readFileSync(`/proc/${pid}/environ`, "utf8");
         if (!environ.includes(marker)) continue;
+        // bgrun starts every service as the leader of its own group. A forked child looks the same otherwise.
+        const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+        if (Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]) !== pid) continue;
         if (readServiceMarkers([pid]).get(pid)?.owner !== serviceOwnerId()) continue;
         if (cwd && fs.readlinkSync(`/proc/${pid}/cwd`) !== cwd)
           continue;
@@ -1308,6 +1311,9 @@ export async function discoverUnixListeners(
   try {
     const result = await lsof(pids);
     if (result.exitCode === 0) return { status: "ok", portsByPid: parseLsofListeners(result.stdout, pids) };
+    // lsof also fails when one of the requested processes has just ended. What it printed is still true.
+    const portsByPid = parseLsofListeners(result.stdout, pids);
+    if (portsByPid.size) return { status: "partial", portsByPid, error: `lsof exit ${result.exitCode}` };
     return { status: "unavailable", portsByPid: new Map(), error: `${ssError}; lsof exit ${result.exitCode}` };
   } catch (error) {
     return { status: "unavailable", portsByPid: new Map(), error: `${ssError}; lsof: ${String(error)}` };

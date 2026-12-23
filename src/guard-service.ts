@@ -32,7 +32,8 @@ const LOG_ROTATION_INTERVAL_MS = 60_000;
 const IDLE_EXIT_MS = 10_000;
 const LIMIT_NOTE_INTERVAL_MS = 60_000;
 
-type GuardState = { restarts: number; nextRestartAt: number; aliveSince: number; memoryHits: number; limitNotedAt: number };
+/** pid: the start these numbers belong to. */
+type GuardState = { pid: number; restarts: number; nextRestartAt: number; aliveSince: number; memoryHits: number; limitNotedAt: number };
 
 export function getGuardStatus(): { running: boolean; pid: number | null } {
   const running = isProcessOperationLocked(GUARD_PROCESS_NAME);
@@ -122,6 +123,7 @@ async function restartService(proc: Process, reason: GuardRestartReason, state: 
     // expectedPid: do nothing if someone stopped or restarted it in the meantime.
     const result = await runProcess({ name: proc.name, force: true, expectedPid: proc.pid });
     if (result.process.pid === proc.pid || result.process.pid <= 0) return;
+    state.pid = result.process.pid;
     addHistoryEntry(proc.name, 'guard_restart', result.process.pid, details);
     log(`restarted '${proc.name}' (${reason}, restart ${state.restarts}, next delay ${backoffMs / 1000} s)`);
   } catch (error) {
@@ -215,7 +217,11 @@ export async function runGuard(): Promise<void> {
           // PID 0 is an intentional stop.
           if (proc.pid <= 0) states.delete(proc.name);
           if (proc.pid <= 0 || busy.has(proc.name) || isProcessOperationLocked(proc.name)) continue;
-          const state = states.get(proc.name) ?? { restarts: 0, nextRestartAt: 0, aliveSince: 0, memoryHits: 0, limitNotedAt: 0 };
+          // Bun can finish a restart while the process table is read; then this row is outdated.
+          if (getProcess(proc.name)?.pid !== proc.pid) continue;
+          // A start by anyone else, also of a new service with an old name, begins without a delay.
+          const known = states.get(proc.name);
+          const state = known?.pid === proc.pid ? known : { pid: proc.pid, restarts: 0, nextRestartAt: 0, aliveSince: 0, memoryHits: 0, limitNotedAt: 0 };
           states.set(proc.name, state);
           busy.add(proc.name);
           checkService(proc, table, state)

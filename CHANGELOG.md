@@ -40,4 +40,8 @@
 - `--history` records when a service reaches its process limit.
 - Fix: a start with `--after-start` returns as soon as that command has ended.
 - Fix: `bgrun --home <path> job` and `bgrun --home <path> boot` no longer start a service with that name.
+- Fix: on Linux, a child left by a crashed service is no longer taken for the service itself.
+- Fix: a service that is removed and created again, or restarted by hand, no longer inherits the restart delay of the old one.
+- Fix: on macOS, a shell left by a crashed service ends before the service starts again.
+- Fix: on macOS, a process that ends while ports are read no longer hides the ports of all services.
 - Kept: Windows port-inheritance fix.
