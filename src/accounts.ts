@@ -6,6 +6,7 @@ import { replaceCronLine, readCrontab, shellQuote, type BootStatus } from './boo
 import { getInternalCliArgv } from './internal-command';
 import { readServiceMarkers } from './process-tree';
 import { createRpcClient } from './rpc';
+import { START_FOLDER } from './cli-home';
 import type { Bgrun, ManagedProcess } from './sdk';
 import { ENTER_ACCOUNT_GROUP, accountGroup, groupMembers } from './service-group';
 
@@ -35,6 +36,8 @@ function accountArgv(account: Account, argv: string[]): string[] {
     'setpriv', `--reuid=${account.uid}`, `--regid=${account.gid}`, '--init-groups', '--',
     'env', '-i',
     `HOME=${account.home}`,
+    // Named here, so a .config.toml that a service leaves in the account's home cannot choose another list.
+    `BGRUN_HOME=${join(account.home, '.bgr')}`,
     `USER=${account.user}`,
     `LOGNAME=${account.user}`,
     'SHELL=/bin/sh',
@@ -51,7 +54,9 @@ export function userArgv(user: string, args: string[]): { argv: string[]; cwd?: 
   const argv = getInternalCliArgv(args);
   if (!isOtherUser(user)) return { argv };
   const account = requireAccount(user);
-  return { argv: accountArgv(account, argv), cwd: existsSync(account.home) ? account.home : '/' };
+  // Bun runs the preload scripts of a bunfig.toml in the folder it starts in, and an isolated service
+  // may write to its home. So Bun starts in / and bgrun moves to the home afterwards.
+  return { argv: accountArgv(account, [`${START_FOLDER}=${account.home}`, ...argv]), cwd: '/' };
 }
 
 const CRON_GROUPS = ['cron', 'crond'].map((name) => `/sys/fs/cgroup/system.slice/${name}.service`);
@@ -129,7 +134,7 @@ const BY_NAME = ['restart', 'stop', 'remove', 'release', 'get', 'logs', 'history
 
 /** One list over all accounts. A call that names a service goes to the account that has it. */
 export function createAccountsClient(users: string[] = accountsWithServices()): Bgrun {
-  const list = async (options?: { group?: string; status?: 'running' | 'stopped' }): Promise<ManagedProcess[]> =>
+  const list = async (options?: { group?: string; status?: ManagedProcess['status'] }): Promise<ManagedProcess[]> =>
     (
       await Promise.all(
         users.map((user) =>

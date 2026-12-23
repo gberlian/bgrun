@@ -2,14 +2,17 @@ import { clearProcessOwnership, type Process } from "./db";
 import { parseEnvString } from "./env";
 import {
   inspectManagedProcess,
-  isProcessRunning,
+  processState,
   getManagedListenerSnapshot,
   type ListenerScan,
 } from "./platform";
 
+/** unknown: bgrun could not find out. It is never reported as stopped. */
+export type ServiceStatus = "running" | "stopped" | "unknown";
+
 export type ManagedProcessSnapshot = {
   name: string;
-  state: "running" | "stopped";
+  state: ServiceStatus;
   /** The registered wrapper PID. Never replace it with a listener's PID. */
   pid: number | null;
   ports: number[];
@@ -22,33 +25,28 @@ export async function inspectManagedProcessSnapshots(
   processes: readonly Process[],
 ): Promise<ManagedProcessSnapshot[]> {
   const states = await Promise.all(
-    processes.map(async (proc) => {
+    processes.map(async (proc): Promise<ServiceStatus> => {
       const inspection = proc.start_identity
         ? await inspectManagedProcess(proc.pid, proc.name, proc.start_identity, proc.command)
-        : (await isProcessRunning(proc.pid, proc.command))
-          ? "unknown"
-          : "dead";
-      const running =
-        inspection === "alive" ||
-        (inspection === "unknown" && !proc.start_identity && proc.pid > 0);
+        : await processState(proc.pid, proc.command);
+      if (inspection === "alive") return "running";
+      if (inspection === "unknown") return "unknown";
       // PID 0 means stopped on purpose, so a dead guarded service keeps its PID until the guard restarts it.
-      const guarded = parseEnvString(proc.env).BGR_KEEP_ALIVE === "true";
-      if (!running && !guarded && (inspection === "dead" || inspection === "mismatch")) {
+      if (parseEnvString(proc.env).BGR_KEEP_ALIVE !== "true")
         clearProcessOwnership(proc.name, { pid: proc.pid, startIdentity: proc.start_identity });
-      }
-      return running;
+      return "stopped";
     }),
   );
-  const roots = processes.filter((_, i) => states[i]).map((proc) => proc.pid);
+  const roots = processes.filter((_, i) => states[i] === "running").map((proc) => proc.pid);
   const scan: ListenerScan = roots.length
     ? await getManagedListenerSnapshot(roots)
     : { status: "ok", portsByPid: new Map() };
   return processes.map((proc, i) => ({
     name: proc.name,
-    state: states[i] ? "running" : "stopped",
-    pid: states[i] ? proc.pid : null,
-    ports: states[i] ? (scan.portsByPid.get(proc.pid) ?? []) : [],
-    portStatus: states[i] ? scan.status : "ok",
+    state: states[i]!,
+    pid: states[i] === "stopped" ? null : proc.pid,
+    ports: states[i] === "running" ? (scan.portsByPid.get(proc.pid) ?? []) : [],
+    portStatus: states[i] === "running" ? scan.status : "ok",
     startedAt: proc.timestamp,
   }));
 }

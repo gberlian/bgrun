@@ -29,4 +29,9 @@
 - `--times` and `--since`: the time of every log line, with 7 days of history.
 - Fix: `--restart` applies the settings given with it.
 - Fix: `boot install` replaces a guard of an older bgrun version.
+- Fix: a running service is no longer shown as stopped, and its PID no longer forgotten, when bgrun is called from a folder the account cannot enter.
+- New status `unknown` when bgrun cannot find out, for example while Docker does not answer. The guard does not restart such a service.
+- Isolation: the bgrun home is always hidden and cannot be moved away. Logs, env file and config file inside a writable folder are refused.
+- Isolation: a `--hide` path that was removed after the first start no longer blocks a restart.
+- Changed: config files are parsed as TOML (or JSON), never run as code. `--user` ignores `bunfig.toml` and `.config.toml` in the home of the account.
 - Kept: Windows port-inheritance fix.

@@ -15,7 +15,7 @@ import { noteLogGrowth } from './log-times';
 import { readLogTail } from './log-io';
 import { acquireProcessOperationLock, getProcessLockOwner, isProcessOperationLocked } from './operation-locks';
 import { getBgrHome } from './paths';
-import { isManagedProcessRunning } from './platform';
+import { inspectManagedProcess, isManagedProcessRunning } from './platform';
 import { getProcessBirthId } from './process-identity';
 import { spawnProcess } from './process-spawn';
 import { readProcessTable, treeMemoryBytes, type ProcessTable } from './process-tree';
@@ -91,7 +91,10 @@ async function isAlive(proc: Process, table: ProcessTable): Promise<boolean> {
   const row = table.get(proc.pid);
   if (row && !row.zombie && proc.start_identity && getProcessBirthId(proc.pid, proc.start_identity) === proc.start_identity) return true;
   // Slower check, also for Docker commands and records without a start time.
-  return isManagedProcessRunning(proc.pid, proc.name, proc.command, proc.start_identity);
+  if (!proc.start_identity) return isManagedProcessRunning(proc.pid, proc.name, proc.command);
+  // Unknown is not a crash: restarting then could make a second copy.
+  const state = await inspectManagedProcess(proc.pid, proc.name, proc.start_identity, proc.command);
+  return state === 'alive' || state === 'unknown';
 }
 
 function memoryUsed(proc: Process, table: ProcessTable): number {

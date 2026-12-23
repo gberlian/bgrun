@@ -60,7 +60,7 @@ export async function runJob(options: JobOptions, io: { inherit?: boolean; signa
   const { memoryLimitMb, runTimeoutSeconds: _, ...rest } = options;
   const env = applySettings({}, toServiceSettings(rest));
   if (memoryLimitMb) env.BGR_MEMORY_LIMIT_MB = String(memoryLimitMb);
-  assertLaunchable(env);
+  assertLaunchable(env, { opens: env.BGR_ENV_FILE ? [env.BGR_ENV_FILE] : [] });
   if (memoryLimitMb && !usableGroup()) throw new Error('A memory limit for a job needs Linux and root: run it as root with --user <account>');
   const privateEnv = env.BGR_ENV_FILE ? readPrivateEnvFile(env.BGR_ENV_FILE) : {};
 

@@ -13,6 +13,7 @@ import {
 import { stringifyEnvString } from './env';
 import { waitForProcessOperationLock } from './operation-locks';
 import { getManagedListenerSnapshot, isProcessRunning } from './platform';
+import { SYSTEM_FOLDER } from './system-folder';
 import { getProcessBirthId } from './process-identity';
 import { processCwd } from './process-tree';
 import { toServiceSettings, type ServiceOptions } from './service-settings';
@@ -51,6 +52,7 @@ export interface AdoptOptions extends ServiceOptions {
 
 function ps(pid: number, field: string): string {
   return Bun.spawnSync(['ps', '-ww', '-o', `${field}=`, '-p', String(pid)], {
+    cwd: SYSTEM_FOLDER,
     env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
     stdout: 'pipe',
     stderr: 'ignore',

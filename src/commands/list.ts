@@ -1,6 +1,6 @@
 import { getCurrentProcesses } from "../db";
 import { parseEnvString, isInternalProcessName } from "../utils";
-import { inspectManagedProcessSnapshot } from "../process-snapshot";
+import { inspectManagedProcessSnapshot, type ServiceStatus } from "../process-snapshot";
 
 type ShowAllOptions = {
   json?: boolean;
@@ -12,7 +12,7 @@ type ProcessJsonRow = {
   pid: number;
   name: string;
   ports?: number[];
-  status: "running" | "stopped";
+  status: ServiceStatus;
   statusSource: "pid-fast" | "command-verified";
   healthChecked: boolean;
   commandVerified: boolean;
@@ -26,13 +26,13 @@ type ProcessJsonRow = {
   env: Record<string, string>;
 };
 
-function isPidAliveFast(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
+function fastStatus(pid: number): ServiceStatus {
+  if (!Number.isInteger(pid) || pid <= 0) return "stopped";
   try {
     process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
+    return "running";
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH" ? "stopped" : "unknown";
   }
 }
 
@@ -68,7 +68,7 @@ function formatRuntime(timestamp: string, now = Date.now()): string {
 export function formatProcessLine(
   snapshot: {
     name: string;
-    state: "running" | "stopped";
+    state: ServiceStatus;
     pid: number | null;
     ports: number[];
     startedAt: string;
@@ -77,6 +77,9 @@ export function formatProcessLine(
 ): string {
   if (snapshot.state === "stopped") {
     return `${snapshot.name}  ○ stopped`;
+  }
+  if (snapshot.state === "unknown") {
+    return `${snapshot.name}  ? unknown  pid ${snapshot.pid}`;
   }
 
   const parts = [snapshot.name, "● running"];
@@ -96,11 +99,11 @@ export function formatProcessLine(
 function printFastJson(filtered: ReturnType<typeof getFilteredProcesses>) {
   const jsonData: ProcessJsonRow[] = filtered.map((proc) => {
     const envVars = parseEnvString(proc.env);
-    const running = isPidAliveFast(proc.pid);
+    const status = fastStatus(proc.pid);
     return {
       pid: proc.pid,
       name: proc.name,
-      status: running ? "running" : "stopped",
+      status,
       statusSource: "pid-fast",
       healthChecked: false,
       commandVerified: false,
@@ -109,7 +112,7 @@ function printFastJson(filtered: ReturnType<typeof getFilteredProcesses>) {
       command: proc.command,
       workdir: proc.workdir,
       directory: proc.workdir,
-      runtime: running ? formatRuntime(proc.timestamp) : "-",
+      runtime: status === "running" ? formatRuntime(proc.timestamp) : "-",
       timestamp: proc.timestamp,
       env: envVars,
     };
@@ -141,7 +144,7 @@ export async function showAll(opts?: ShowAllOptions) {
         status: snapshot.state,
         statusSource: "command-verified",
         healthChecked: true,
-        commandVerified: true,
+        commandVerified: snapshot.state !== "unknown",
         parentName: parentNameFromEnv(envVars),
         group: envVars.BGR_GROUP ?? null,
         command: proc.command,

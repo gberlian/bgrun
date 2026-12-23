@@ -24,3 +24,15 @@ export async function resolveCliHome(
   const localHome = config.BGR_LOCAL_HOME?.trim();
   return localHome ? resolve(cwd, localHome) : undefined;
 }
+
+export const START_FOLDER = "BGRUN_START_FOLDER";
+
+/** The folder that --user asked for; Bun itself was started in /. */
+export function enterStartFolder(): void {
+  const folder = process.env[START_FOLDER];
+  delete process.env[START_FOLDER];
+  if (!folder) return;
+  try {
+    process.chdir(folder);
+  } catch {}
+}

@@ -23,6 +23,7 @@ import { deleteProcess, stopProcess } from "./commands/cleanup";
 import {
   inspectManagedProcessSnapshot,
   inspectManagedProcessSnapshots,
+  type ServiceStatus,
   type ManagedProcessSnapshot,
 } from "./process-snapshot";
 import { sampleHostMemory, type HostMemorySnapshot } from "./host-memory";
@@ -85,7 +86,7 @@ export interface RestartOptions extends ServiceOptions {
 
 export interface ListOptions {
   group?: string;
-  status?: "running" | "stopped";
+  status?: ServiceStatus;
 }
 
 export interface LogOptions {
@@ -106,7 +107,8 @@ export interface ManagedProcess {
   name: string;
   /** The operating system account it belongs to. */
   user: string;
-  status: "running" | "stopped";
+  /** unknown: bgrun could not find out, for example because Docker does not answer. */
+  status: ServiceStatus;
   pid: number | null;
   ports: number[];
   portStatus: "ok" | "partial" | "unavailable";
@@ -237,7 +239,7 @@ class BgrunClient implements Bgrun {
         portStatus: snapshot.portStatus,
         command: proc.command,
         cwd: proc.workdir,
-        startedAt: snapshot.state === "running" ? proc.timestamp : null,
+        startedAt: snapshot.state === "stopped" ? null : proc.timestamp,
         stdoutPath: proc.stdout_path,
         stderrPath: proc.stderr_path,
         group: env.BGR_GROUP || null,

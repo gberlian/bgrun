@@ -1,6 +1,7 @@
 import { windowsCaptureSync } from "./windows-spawn";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { SYSTEM_FOLDER } from "./system-folder";
 
 function linuxBirthId(pid: number): string {
   try {
@@ -36,6 +37,7 @@ function unixBirthId(pid: number, form: "utc" | "unix" = "utc"): string {
   try {
     const { TZ: _zone, ...env } = process.env;
     const output = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+      cwd: SYSTEM_FOLDER,
       encoding: "utf8",
       timeout: 3000,
       env: { ...env, LC_ALL: "C", ...(form === "utc" ? { TZ: "UTC" } : {}) },

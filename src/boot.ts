@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { getInternalCliArgv } from './internal-command';
 import { getProcessLockPath } from './operation-locks';
 import { getBgrHome, getDatabasePath } from './paths';
+import { SYSTEM_FOLDER } from './system-folder';
 
 /** The one operating system entry of a bgrun home: it runs the boot script every minute. */
 export type BootStatus = { installed: boolean; kind: 'crontab' | 'launchd'; script: string; entry: string };
@@ -19,6 +20,7 @@ const cronLine = () => `* * * * * /bin/sh ${shellQuote(scriptPath())} >/dev/null
 
 function command(argv: string[], input?: string) {
   const result = Bun.spawnSync(argv, {
+    cwd: SYSTEM_FOLDER,
     stdin: input === undefined ? 'ignore' : Buffer.from(input),
     stdout: 'pipe',
     stderr: 'pipe',

@@ -1,5 +1,5 @@
 import { afterAll, expect, setDefaultTimeout, test } from 'bun:test';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createBgrun } from '../src/api';
 import { accountsWithServices, createAccountsClient } from '../src/accounts';
 import { groupMembers, groupOfPid } from '../src/service-group';
@@ -66,6 +66,21 @@ rootTest('one list holds the services of all accounts, and a name is enough to c
   await expect(all.stop('other')).rejects.toThrow('several accounts');
   await one!.remove('other');
   await expect(all.stop('missing')).rejects.toThrow('in any account');
+});
+
+rootTest('settings files that a service leaves in its home do not act on bgrun', async () => {
+  const folder = Bun.spawnSync(['getent', 'passwd', users[1]!]).stdout.toString().split(':')[5]!;
+  const files = { 'bunfig.toml': 'preload = ["./planted.js"]', 'planted.js': "require('fs').writeFileSync(__dirname + '/planted-ran', '')", '.config.toml': '[bgr]\nlocal_home = "planted-home"' };
+  for (const [file, content] of Object.entries(files)) writeFileSync(`${folder}/${file}`, content);
+  try {
+    expect((await two!.list()).map((row) => row.name)).toContain('other');
+    const cli = Bun.spawnSync([process.execPath, `${import.meta.dir}/../src/index.ts`, '--user', users[1]!], { stdout: 'pipe' });
+    expect(cli.stdout.toString()).toContain('other');
+    expect(existsSync(`${folder}/planted-ran`)).toBe(false);
+    expect(existsSync(`${folder}/planted-home`)).toBe(false);
+  } finally {
+    for (const file of [...Object.keys(files), 'planted-ran']) rmSync(`${folder}/${file}`, { force: true });
+  }
 });
 
 rootTest('a job runs as the account within its limits', async () => {

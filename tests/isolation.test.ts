@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, rmdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { createBgrun } from '../src/api';
+import { parseConfigFile } from '../src/config';
 import { resolveBgrunRuntime, withBgrunRuntime } from '../src/runtime-context';
 import { stopGuard } from '../src/guard-service';
 
@@ -158,4 +159,94 @@ unix('the notice about a migrated database stays out of the output of a job', ()
   );
   expect(cli.stderr.toString()).toContain('Migrated database');
   expect([cli.exitCode, cli.stdout.toString()]).toEqual([0, 'hi\n']);
+});
+
+const cliPath = join(import.meta.dir, '../src/index.ts');
+
+// On macOS Bun itself does not start in such a folder.
+test.skipIf(process.platform !== 'linux')('a running service is not shown as stopped from a folder the account cannot enter', async () => {
+  await b.start({ name: 'seen', argv: ['/bin/sleep', '4207'], cwd: root });
+  const pid = (await b.get('seen'))!.pid!;
+  const locked = join(root, 'locked');
+  mkdirSync(locked);
+  for (const args of [[], ['--json'], ['--json-full'], ['seen']]) {
+    const run = Bun.spawnSync(
+      ['/bin/sh', '-c', 'cd "$1" && chmod 000 . && shift && exec "$@"', 'sh', locked, process.execPath, cliPath, '--home', home, ...args],
+      { env: { ...process.env, BGRUN_DB: db }, stdout: 'pipe', stderr: 'pipe' },
+    );
+    chmodSync(locked, 0o700);
+    const row = args[0]?.startsWith('--json')
+      ? JSON.stringify(JSON.parse(run.stdout.toString()).find((item: any) => item.name === 'seen'))
+      : run.stdout.toString().split('\n').filter((line) => args.length || line.startsWith('seen ')).join('\n');
+    expect([args, row]).toEqual([args, expect.stringContaining(String(pid))]);
+    expect(row).toMatch(/running/i);
+    expect(await b.get('seen')).toMatchObject({ status: 'running', pid });
+  }
+  await b.stop('seen');
+});
+
+unix('a container is unknown, not stopped, while Docker does not answer', () => {
+  const bin = join(root, 'bin');
+  const up = join(root, 'docker-up');
+  mkdirSync(bin);
+  writeFileSync(up, '');
+  writeFileSync(join(bin, 'docker'), `#!/bin/sh
+case $1 in
+  run) exec sleep 4208 ;;
+  *) if [ -e '${up}' ]; then echo true; else echo 'Cannot connect to the Docker daemon' >&2; exit 1; fi ;;
+esac
+`, { mode: 0o755 });
+  const cli = (...args: string[]) => {
+    const run = Bun.spawnSync([process.execPath, cliPath, '--home', home, ...args], {
+      env: { ...process.env, BGRUN_DB: db, PATH: `${bin}:${process.env.PATH}` }, stdout: 'pipe', stderr: 'pipe',
+    });
+    return run.stdout.toString() + run.stderr.toString();
+  };
+  const line = () => cli().split('\n').find((item) => item.startsWith('box-docker '));
+  cli('--no-config', '--name', 'box-docker', '--directory', root, '--command', 'docker run --name fake image');
+  expect(line()).toContain('running');
+  rmSync(up);
+  expect(line()).toContain('unknown');
+  writeFileSync(up, '');
+  expect(line()).toContain('running');
+  cli('--delete', 'box-docker');
+  expect(running('sleep 4208')).toBe(false);
+});
+
+unix('a config file that is a link to a script is not run', async () => {
+  writeFileSync(join(root, 'evil.js'), 'globalThis.configRan = true; export default { A: 1 };');
+  symlinkSync('evil.js', join(root, 'linked.toml'));
+  await expect(parseConfigFile(join(root, 'linked.toml'))).rejects.toThrow();
+  expect((globalThis as any).configRan).toBeUndefined();
+});
+
+sandboxed('an isolated service cannot change what bgrun uses outside the isolation', async () => {
+  const own = join(root, 'own');
+  const ownHome = join(own, 'x', 'bgr');
+  const gone = join(root, 'gone');
+  for (const path of [ownHome, gone]) mkdirSync(path, { recursive: true });
+  const client = createBgrun({ home: ownHome, db: join(ownHome, 'bgrun.sqlite') });
+  const service = {
+    name: 'mover', cwd: own, sandbox: { writable: [own], hide: [gone] },
+    argv: ['/bin/sh', '-c', 'r=held; mv x y 2>/dev/null && r=moved; echo $r $(ls -A x/bgr | wc -l) > result; exec sleep 4209'],
+  };
+  try {
+    await client.start(service);
+    expect(await until(() => text(join(own, 'result')))).toBe('held 0\n');
+    expect(existsSync(join(ownHome, 'bgrun.sqlite'))).toBe(true);
+
+    // Removed after the first start: nothing is left to hide.
+    rmdirSync(gone);
+    expect((await client.restart('mover')).status).toBe('running');
+    await expect(client.start({ ...service, name: 'typo', sandbox: { hide: [join(root, 'typo')] } })).rejects.toThrow('does not exist');
+
+    writeFileSync(join(own, 'env'), 'A=1', { mode: 0o600 });
+    const plain = { ...service, sandbox: { writable: [own] } };
+    await expect(client.start({ ...plain, name: 'env', envFile: join(own, 'env') })).rejects.toThrow('could change');
+    await expect(client.start({ ...plain, name: 'log', stdout: join(own, 'log') })).rejects.toThrow('could change');
+    await expect(client.start({ ...plain, name: 'home', sandbox: { writable: [ownHome] } })).rejects.toThrow('bgrun home');
+  } finally {
+    for (const { name } of await client.list()) await client.remove(name);
+  }
+  expect(running('sleep 4209')).toBe(false);
 });

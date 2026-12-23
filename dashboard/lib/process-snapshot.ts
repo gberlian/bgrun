@@ -1,5 +1,4 @@
 import { spawnProcess } from "../../dist/process-spawn.js";
-import { $ } from "bun";
 import {
   calculateRuntime,
   getAllProcesses,
@@ -117,13 +116,14 @@ async function getRunningPids(pids: number[]): Promise<Set<number>> {
     return running;
   }
 
-  const result = await $`ps -p ${pids.join(",")} -o pid=`
-    .nothrow()
-    .quiet()
-    .text();
-  for (const line of result.trim().split("\n")) {
-    const pid = Number(line.trim());
-    if (Number.isInteger(pid) && pid > 0) running.add(pid);
+  for (const pid of pids) {
+    if (pid <= 0) continue;
+    try {
+      process.kill(pid, 0);
+      running.add(pid);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EPERM") running.add(pid);
+    }
   }
   return running;
 }

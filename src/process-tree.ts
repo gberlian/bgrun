@@ -1,3 +1,4 @@
+import { SYSTEM_FOLDER } from './system-folder';
 import { readFileSync, readlinkSync } from 'node:fs';
 import { getProcessBirthId } from './process-identity';
 import { groupMembers, groupOfRun, killGroup, removeGroup, serviceGroupOf } from './service-group';
@@ -35,7 +36,7 @@ export function parseProcessTable(output: string): ProcessTable {
 export function readProcessTable(): ProcessTable {
   const result = Bun.spawnSync(
     ['ps', '-A', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'rss=', '-o', 'stat='],
-    { stdout: 'pipe', stderr: 'ignore' },
+    { cwd: SYSTEM_FOLDER, stdout: 'pipe', stderr: 'ignore' },
   );
   const table = parseProcessTable(result.stdout.toString());
   if (result.exitCode !== 0 || !table.has(process.pid))
@@ -82,6 +83,7 @@ export function processCwd(pid: number): string | null {
   try {
     if (process.platform === 'linux') return readlinkSync(`/proc/${pid}/cwd`);
     const output = Bun.spawnSync(['lsof', '-a', '-p', String(pid), '-d', 'cwd', '-Fn'], {
+      cwd: SYSTEM_FOLDER,
       stdout: 'pipe',
       stderr: 'ignore',
     }).stdout.toString();
@@ -104,6 +106,7 @@ export function processOutputs(pid: number): string[] {
     });
   }
   const output = Bun.spawnSync(['lsof', '-a', '-p', String(pid), '-d', '1,2', '-Fn'], {
+    cwd: SYSTEM_FOLDER,
     stdout: 'pipe',
     stderr: 'ignore',
   }).stdout.toString();
@@ -131,7 +134,7 @@ export function readServiceMarkers(pids: readonly number[]): Map<number, Service
   }
   const output = Bun.spawnSync(
     ['ps', '-E', '-ww', '-o', 'pid=', '-o', 'command=', '-p', pids.join(',')],
-    { stdout: 'pipe', stderr: 'ignore' },
+    { cwd: SYSTEM_FOLDER, stdout: 'pipe', stderr: 'ignore' },
   ).stdout.toString();
   for (const line of output.split('\n')) {
     const marker = line.match(/ BGR_PROCESS_NAME=(.*?)(?= [A-Za-z_][A-Za-z0-9_]*=|$)/);

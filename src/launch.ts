@@ -1,6 +1,7 @@
-import { statSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { realpathSync, statSync } from 'node:fs';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { addHistoryEntry } from './db';
+import { getBgrHome, getDatabasePath } from './paths';
 import { spawnProcess } from './process-spawn';
 import { usableGroup } from './service-group';
 
@@ -11,40 +12,87 @@ export type LaunchContext = { env: Record<string, string>; directory: string; gr
 const list = (value: string | undefined) => (value ? value.split(':') : []);
 const inside = (path: string, folder: string) => path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
 
+const real = (path: string) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+};
+/** The innermost of these folders that holds the path. */
+const coverOf = (path: string, folders: string[]) =>
+  folders.filter((folder) => inside(path, folder)).sort((x, y) => y.length - x.length)[0];
+
+/** saved: the settings of the last start. opens: files bgrun itself reads or writes for the service. */
+export type LaunchCheck = { saved?: Record<string, string>; opens?: string[] };
+
 /** Refuse settings this machine cannot enforce, before a running service is touched. */
-export function assertLaunchable(env: Record<string, string>): void {
+export function assertLaunchable(env: Record<string, string>, { saved = {}, opens = [] }: LaunchCheck = {}): void {
   if ((env.BGR_CPU_LIMIT || env.BGR_PROCESS_LIMIT) && !usableGroup())
     throw new Error('CPU and process limits need Linux and root: run it as root with --user <account>');
-  if (env.BGR_READ_ONLY === 'true' && (process.platform !== 'linux' || !Bun.which('bwrap')))
-    throw new Error('A read-only system needs Linux with bubblewrap installed (the bwrap command)');
   if (env.BGR_RUN_TIMEOUT_S && !Bun.which('timeout')) throw new Error('A time limit per run needs the timeout command');
+  if (env.BGR_READ_ONLY !== 'true') return;
+  if (process.platform !== 'linux' || !Bun.which('bwrap'))
+    throw new Error('A read-only system needs Linux with bubblewrap installed (the bwrap command)');
+  // A wrong path is refused when it is given. One that is removed later has nothing left to hide.
+  const known = list(saved.BGR_HIDE);
+  for (const path of list(env.BGR_HIDE)) {
+    if (!known.includes(path) && kindOf(path) === 'missing') throw new Error(`Cannot hide '${path}': it does not exist`);
+  }
+  assertOutOfReach([getDatabasePath(), ...opens], env);
 }
 
-function sandboxArgv(env: Record<string, string>, directory: string): string[] {
-  const hidden = ['/tmp', '/var/tmp'];
-  const writable = list(env.BGR_WRITABLE);
-  const mounts = hidden.map((path) => ({ path, argv: ['--tmpfs', path] }));
-  for (const path of list(env.BGR_HIDE)) {
-    let folder: boolean;
-    try {
-      folder = statSync(path).isDirectory();
-    } catch (error: any) {
-      // The account cannot reach it anyway.
-      if (error?.code === 'EACCES') continue;
-      throw new Error(`Cannot hide '${path}': it does not exist`);
+/** What bgrun opens before it isolates the service must not be the service's to change. */
+function assertOutOfReach(paths: string[], env: Record<string, string>): void {
+  const homes = [getBgrHome(), real(getBgrHome())];
+  const writable = list(env.BGR_WRITABLE).flatMap((path) => [path, real(path)]);
+  if (homes.some((home) => writable.includes(home)))
+    throw new Error(`An isolated service cannot write to the bgrun home '${homes[0]}'`);
+  for (const path of paths) {
+    for (const place of [path, join(real(dirname(path)), basename(path)), real(path)]) {
+      const cover = coverOf(place, [...writable, ...homes]);
+      if (cover && writable.includes(cover))
+        throw new Error(`The isolated service could change '${path}', which bgrun opens outside the isolation. Keep it out of the writable folders, or use --no-config for a config file`);
     }
-    mounts.push({ path, argv: folder ? ['--tmpfs', path] : ['--ro-bind', '/dev/null', path] });
-    hidden.push(path);
   }
-  const [cover] = [...writable, ...hidden].filter((path) => inside(directory, path)).sort((x, y) => y.length - x.length);
-  if (cover && !writable.includes(cover)) mounts.push({ path: directory, argv: ['--ro-bind', directory, directory] });
-  for (const path of writable) mounts.push({ path, argv: ['--bind', path, path] });
+}
+
+function kindOf(path: string): 'folder' | 'file' | 'missing' | 'unreachable' {
+  try {
+    return statSync(path).isDirectory() ? 'folder' : 'file';
+  } catch (error: any) {
+    return error?.code === 'EACCES' ? 'unreachable' : 'missing';
+  }
+}
+
+function sandboxArgv(env: Record<string, string>, folder: string): string[] {
+  const directory = real(folder);
+  const writable = list(env.BGR_WRITABLE).map(real);
+  const mounts = new Map<string, string[]>();
+  // The bgrun home decides what the guard starts outside the isolation.
+  for (const path of ['/tmp', '/var/tmp', real(getBgrHome())]) mounts.set(path, ['--tmpfs', path]);
+  for (const path of list(env.BGR_HIDE).map(real)) {
+    const kind = kindOf(path);
+    if (kind === 'folder') mounts.set(path, ['--tmpfs', path]);
+    if (kind === 'file') mounts.set(path, ['--ro-bind', '/dev/null', path]);
+  }
+  const cover = coverOf(directory, [...writable, ...mounts.keys()]);
+  if (cover && !writable.includes(cover)) mounts.set(directory, ['--ro-bind', directory, directory]);
+  for (const path of writable) mounts.set(path, ['--bind', path, path]);
+  // Linux refuses to rename a mounted folder. Mount every folder between a writable one and what lies
+  // inside it, or the service could move a hidden folder away and put its own in that place.
+  const paths = [...mounts.keys()];
+  for (const path of paths) {
+    const outer = coverOf(path, paths.filter((other) => other !== path));
+    if (!outer || !writable.includes(outer)) continue;
+    for (let between = dirname(path); between !== outer; between = dirname(between)) mounts.set(between, ['--bind', between, between]);
+  }
   // Outer folders first: a hidden folder inside a writable one stays hidden, and a writable one inside a hidden one stays visible.
-  mounts.sort((x, y) => x.path.length - y.path.length);
+  const ordered = [...mounts].sort(([x], [y]) => x.length - y.length);
   // No --die-with-parent: the service must outlive the command or guard that started it.
   return [
     Bun.which('bwrap')!, '--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc',
-    ...mounts.flatMap((mount) => mount.argv),
+    ...ordered.flatMap(([, argv]) => argv),
     '--chdir', directory, '--',
   ];
 }

@@ -574,7 +574,7 @@ interface Bgrun {
 }
 ```
 
-`get()` and `list()` return live managed-process state, including verified running/stopped status, PID, and ports. Callers do not need to combine database rows with PID checks manually.
+`get()` and `list()` return live managed-process state, including verified status, PID, and ports. The status is `unknown` when bgrun cannot find out, for example while Docker does not answer; it is never reported as `stopped` then. Callers do not need to combine database rows with PID checks manually.
 
 Low-level database/platform exports remain available for advanced tooling and compatibility. `handleRun()` and `handleStop()` remain exported but are deprecated as SDK entry points; use `start()`, `restart()`, and `stop()` instead.
 
@@ -821,7 +821,7 @@ bgrun --user shop --name shop --directory /opt/shop --command "bun server.ts" --
 |---|---|---|
 | `--memory-limit`, `--cpu-limit`, `--process-limit` | Enforced by Linux for the service and everything it starts | Linux, run as root with `--user` |
 | `--read-only` | Read-only system, private `/tmp`, `/var/tmp` and `/dev`, other processes hidden, no new privileges | Linux with bubblewrap (`bwrap`) |
-| `--writable <path>`, `--hide <path>` | Exceptions to `--read-only`; repeatable. The most specific path wins | as `--read-only` |
+| `--writable <path>`, `--hide <path>` | Exceptions to `--read-only`; repeatable. The most specific path wins. The bgrun home is always hidden. Logs, `--env-file` and the config file must lie outside the writable folders; `--no-config` skips the config file | as `--read-only` |
 | `--umask <mask>` | Permissions of new files | |
 | `--after-start <cmd>` | Runs after every start, with the same isolation, for at most 60 seconds. A failure goes to `--history` | |
 

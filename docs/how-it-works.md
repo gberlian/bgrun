@@ -46,6 +46,10 @@ What a guarded service inherits:
 
 ![[../src/launch.ts#enterArgv]]
 
+![[../src/launch.ts#assertLaunchable]]
+
+![[../src/launch.ts#assertOutOfReach]]
+
 ![[../src/launch.ts#sandboxArgv]]
 
 ![[../src/launch.ts#repeatArgv]]
@@ -94,6 +98,14 @@ What a guarded service inherits:
 
 ![[../src/platform.ts#findManagedProcessPid]]
 
+## Running, stopped or unknown
+
+![[../src/process-snapshot.ts#inspectManagedProcessSnapshots]]
+
+![[../src/platform.ts#processState]]
+
+![[../src/system-folder.ts#SYSTEM_FOLDER]]
+
 ## Ports and memory of a service
 
 ![[../src/platform.ts#getManagedTrees]]
@@ -113,6 +125,8 @@ What a guarded service inherits:
 ![[../src/accounts.ts#userArgv]]
 
 ![[../src/accounts.ts#accountArgv]]
+
+![[../src/cli-home.ts#enterStartFolder]]
 
 ![[../src/service-group.ts#ACCOUNT_GROUP_SETUP]]
 

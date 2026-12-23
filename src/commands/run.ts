@@ -314,7 +314,16 @@ export async function runProcess(
     }
     const { directory, command, spawnArgs, env, sources, privateEnv, storedEnv, stdoutPath, stderrPath, definition } =
       await prepareService(name, options, existing);
-    assertLaunchable(env);
+    const configFile = definition.configPath && resolve(directory, definition.configPath);
+    assertLaunchable(env, {
+      saved: parseEnvString(existing?.env),
+      opens: [
+        stdoutPath,
+        stderrPath,
+        ...(env.BGR_ENV_FILE ? [resolve(directory, env.BGR_ENV_FILE)] : []),
+        ...(configFile && existsSync(configFile) ? [configFile] : []),
+      ],
+    });
 
     let observed = existing
       ? await inspectManagedProcess(

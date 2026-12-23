@@ -11,11 +11,12 @@ import { spawnProcess } from "./process-spawn";
 import * as fs from "fs";
 import * as os from "os";
 import { join } from "path";
-import { $ } from "bun";
+import { SYSTEM_FOLDER } from "./system-folder";
 import { getProcessBirthId } from "./process-identity";
 
 async function processOutput(argv: string[]): Promise<string> {
   const proc = await spawnProcess(argv, {
+    cwd: SYSTEM_FOLDER,
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -30,7 +31,7 @@ async function processOutput(argv: string[]): Promise<string> {
 }
 
 // Simple LRU cache for process liveness checks to avoid repeated PowerShell queries
-const isRunningCache = new Map<string, { alive: boolean; checkedAt: number }>();
+const isRunningCache = new Map<string, { state: ProcessState; checkedAt: number }>();
 const CACHE_TTL = 500; // 500ms TTL
 
 function getRunningCacheKey(pid: number, command?: string): string {
@@ -200,7 +201,7 @@ async function getProcessCommandLine(pid: number): Promise<string> {
       );
     }
 
-    return (await $`ps -p ${pid} -o args=`.nothrow().quiet().text()).trim();
+    return (await processOutput(["ps", "-p", String(pid), "-o", "args="])).trim();
   } catch {
     return "";
   }
@@ -304,60 +305,65 @@ export async function isProcessRunning(
   pid: number,
   command?: string,
 ): Promise<boolean> {
-  if (pid <= 0) return false;
+  return (await processState(pid, command)) !== "dead";
+}
 
+export type ProcessState = "alive" | "dead" | "unknown";
+
+/** "dead" only when that is certain; "unknown" when Docker does not answer. */
+export async function processState(
+  pid: number,
+  command?: string,
+): Promise<ProcessState> {
+  if (pid <= 0) return "dead";
   const cacheKey = getRunningCacheKey(pid, command);
   const cached = isRunningCache.get(cacheKey);
-  if (cached && Date.now() - cached.checkedAt < CACHE_TTL) {
-    return cached.alive;
+  if (cached && Date.now() - cached.checkedAt < CACHE_TTL) return cached.state;
+  const state = await readProcessState(pid, command);
+  isRunningCache.set(cacheKey, { state, checkedAt: Date.now() });
+  return state;
+}
+
+async function readProcessState(pid: number, command?: string): Promise<ProcessState> {
+  if (
+    command &&
+    (command.includes("docker run") ||
+      command.includes("docker-compose up") ||
+      command.includes("docker compose up"))
+  ) {
+    const running = await isDockerContainerRunning(command);
+    return running === null ? "unknown" : running ? "alive" : "dead";
   }
+  if (!(await isPidAlive(pid))) return "dead";
+  if (command?.trim()) {
+    const actual = await getProcessCommandLine(pid);
+    if (actual.trim() && !commandLineMatchesExpectedCommand(actual, command)) return "dead";
+  }
+  return "alive";
+}
 
+/** The system call decides whenever /proc or ps gives no answer. */
+async function isPidAlive(pid: number): Promise<boolean> {
+  // A zombie has already exited and only waits for its parent.
+  if (process.platform === "linux") {
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+      return !/^[ZX]/.test(stat.slice(stat.lastIndexOf(")") + 2));
+    } catch {}
+  } else if (!isWindows()) {
+    const stat = (await processOutput(["ps", "-o", "stat=", "-p", String(pid)]).catch(() => "")).trim();
+    if (stat) return !stat.startsWith("Z");
+  }
   try {
-    if (
-      command &&
-      (command.includes("docker run") ||
-        command.includes("docker-compose up") ||
-        command.includes("docker compose up"))
-    ) {
-      const alive = await isDockerContainerRunning(command);
-      isRunningCache.set(cacheKey, { alive, checkedAt: Date.now() });
-      return alive;
-    }
-
-    let alive = false;
-    if (isWindows()) {
-      try {
-        process.kill(pid, 0);
-        alive = true;
-      } catch {
-        const output = await psExec(
-          `Get-Process -Id ${pid} -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id`,
-        );
-        alive = output === String(pid);
-      }
-    } else {
-      // A zombie has already exited and only waits for its parent.
-      const state = (await $`ps -o stat= -p ${pid}`.nothrow().quiet().text()).trim();
-      alive = state !== "" && !state.startsWith("Z");
-    }
-
-    if (!alive) {
-      isRunningCache.set(cacheKey, { alive: false, checkedAt: Date.now() });
-      return false;
-    }
-
-    if (command?.trim()) {
-      const actualCommandLine = await getProcessCommandLine(pid);
-      if (actualCommandLine.trim()) {
-        alive = commandLineMatchesExpectedCommand(actualCommandLine, command);
-      }
-    }
-
-    isRunningCache.set(cacheKey, { alive, checkedAt: Date.now() });
-    return alive;
-  } catch {
-    isRunningCache.set(cacheKey, { alive: false, checkedAt: Date.now() });
-    return false;
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EPERM") return true;
+    if (!isWindows()) return false;
+    const output = await psExec(
+      `Get-Process -Id ${pid} -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id`,
+    );
+    return output === String(pid);
   }
 }
 
@@ -404,8 +410,8 @@ export async function inspectManagedProcess(
   if (!Number.isInteger(pid) || pid <= 0) return "dead";
   const docker = /docker run|docker-compose up|docker compose up/.test(command ?? "");
   // The start time proves the process. Its command line may change, as in a script that ends with exec.
-  const running = await isProcessRunning(pid, startIdentity && !docker ? undefined : command);
-  if (!running) return "dead";
+  const state = await processState(pid, startIdentity && !docker ? undefined : command);
+  if (state !== "alive") return state;
   if (
     command &&
     (command.includes("docker run") ||
@@ -446,7 +452,7 @@ export async function inspectManagedProcess(
     // No /proc on macOS/BSD: a matching start time already proves identity.
     // Best effort: confirm the name marker via ps -E, never fail on it.
     try {
-      const out = Bun.spawnSync(["ps", "-E", "-ww", "-o", "command=", "-p", String(pid)]).stdout.toString();
+      const out = Bun.spawnSync(["ps", "-E", "-ww", "-o", "command=", "-p", String(pid)], { cwd: SYSTEM_FOLDER }).stdout.toString();
       if (out.includes("BGR_PROCESS_NAME=") && !out.includes(`BGR_PROCESS_NAME=${processName}`) && !(await isAdoptedPid(processName, pid))) return "mismatch";
     } catch {}
     return "alive";
@@ -491,41 +497,38 @@ export async function isManagedProcessRunning(
 /**
  * Check if a Docker container from a command is running
  */
-async function isDockerContainerRunning(command: string): Promise<boolean> {
+async function isDockerContainerRunning(command: string): Promise<boolean | null> {
+  const name = command.match(/--name\s+["']?(\S+?)["']?(?:\s|$)/)?.[1];
+  if (name) {
+    const running = await dockerOutput(["inspect", "-f", "{{.State.Running}}", name]);
+    return running === null ? null : running === "true";
+  }
+  // Without a name, any running container of the same image counts.
+  const image = command.match(/docker\s+run\s+.*?(?:-d\s+)?(\S+)\s*$/)?.[1];
+  if (!image) return null;
+  const ids = await dockerOutput(["ps", "--filter", `ancestor=${image}`, "--format", "{{.ID}}"]);
+  return ids === null ? null : ids.length > 0;
+}
+
+/** null when Docker gave no answer; empty when it says that there is no such container. */
+async function dockerOutput(args: string[]): Promise<string | null> {
   try {
-    // Extract container name from --name flag
-    const nameMatch = command.match(/--name\s+["']?(\S+?)["']?(?:\s|$)/);
-    if (nameMatch) {
-      const containerName = nameMatch[1];
-      const result = await processOutput([
-        "docker",
-        "inspect",
-        "-f",
-        "{{.State.Running}}",
-        containerName,
-      ]);
-      return result.trim() === "true";
-    }
-
-    // If no --name, try to find running containers that match the image
-    // Extract image name (last argument before -d or after -d)
-    const imageMatch = command.match(/docker\s+run\s+.*?(?:-d\s+)?(\S+)\s*$/);
-    if (imageMatch) {
-      const imageName = imageMatch[1];
-      const result = await processOutput([
-        "docker",
-        "ps",
-        "--filter",
-        `ancestor=${imageName}`,
-        "--format",
-        "{{.ID}}",
-      ]);
-      return result.trim().length > 0;
-    }
-
-    return false;
+    const proc = await spawnProcess(["docker", ...args], {
+      cwd: SYSTEM_FOLDER,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      windowsHide: true,
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    if (exitCode === 0) return stdout.trim();
+    return /no such (object|container)/i.test(stderr) ? "" : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -709,7 +712,7 @@ export async function isPortFree(port: number): Promise<boolean> {
       }
       return true;
     } else {
-      const result = await $`ss -tln sport = :${port}`.nothrow().quiet().text();
+      const result = await processOutput(["ss", "-tln", "sport", "=", `:${port}`]);
       // If output has more than the header line, port is in use
       const lines = result
         .trim()
@@ -754,7 +757,7 @@ export async function getPortInfo(
       }
       return { inUse: false };
     } else {
-      const result = await $`ss -tln sport = :${port}`.nothrow().quiet().text();
+      const result = await processOutput(["ss", "-tln", "sport", "=", `:${port}`]);
       const lines = result
         .trim()
         .split("\n")
@@ -817,10 +820,7 @@ export async function killProcessOnPort(port: number): Promise<void> {
     } else {
       // Listener-only. `lsof -ti :PORT` also returns client connections and can
       // therefore select Caddy/nginx/other unrelated processes.
-      const result = await $`lsof -nP -tiTCP:${port} -sTCP:LISTEN`
-        .nothrow()
-        .quiet()
-        .text();
+      const result = await processOutput(["lsof", "-nP", `-tiTCP:${port}`, "-sTCP:LISTEN"]);
       for (const line of result.trim().split(/\r?\n/)) {
         const pid = Number(line.trim());
         if (Number.isInteger(pid) && pid > 0) pids.add(pid);
@@ -832,7 +832,9 @@ export async function killProcessOnPort(port: number): Promise<void> {
       if (isWindows()) {
         await processOutput(["taskkill", "/F", "/T", "/PID", String(pid)]);
       } else {
-        await $`kill -KILL ${pid}`.nothrow().quiet();
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
       }
     }
   } catch {
@@ -927,7 +929,7 @@ async function findMarkedGroupLeader(
       if (marker.name !== processName || marker.owner !== serviceOwnerId()) continue;
       if (command && !(await isProcessRunning(pid, command))) continue;
       if (workdir) {
-        const out = Bun.spawnSync(["lsof", "-a", "-p", String(pid), "-d", "cwd", "-Fn"]).stdout.toString();
+        const out = Bun.spawnSync(["lsof", "-a", "-p", String(pid), "-d", "cwd", "-Fn"], { cwd: SYSTEM_FOLDER }).stdout.toString();
         if (!out.split("\n").includes(`n${workdir}`)) continue;
       }
       found.push(pid);
@@ -1048,10 +1050,7 @@ export async function findPidByPort(
           if (Number.isInteger(pid) && pid > 0) return pid;
         }
       } else {
-        const result = await $`lsof -nP -tiTCP:${port} -sTCP:LISTEN`
-          .nothrow()
-          .quiet()
-          .text();
+        const result = await processOutput(["lsof", "-nP", `-tiTCP:${port}`, "-sTCP:LISTEN"]);
         const pid = Number(result.trim().split(/\r?\n/)[0]);
         if (Number.isInteger(pid) && pid > 0) return pid;
       }
@@ -1126,7 +1125,7 @@ export async function getProcessBatchResources(
         }
       }
     } else {
-      const result = await $`ps -eo pid,pcpu,rss`.nothrow().quiet().text();
+      const result = await processOutput(["ps", "-eo", "pid,pcpu,rss"]);
       const lines = result.trim().split("\n");
 
       for (let i = 1; i < lines.length; i++) {
@@ -1188,10 +1187,7 @@ export async function getSystemProcessResources(): Promise<
       return rows;
     }
 
-    const output = await $`ps -eo pid=,pcpu=,rss=,comm=,args=`
-      .nothrow()
-      .quiet()
-      .text();
+    const output = await processOutput(["ps", "-eo", "pid=,pcpu=,rss=,comm=,args="]);
     const rows: SystemProcessResource[] = [];
     for (const line of output.split("\n")) {
       const match = line.match(/^\s*(\d+)\s+([0-9.]+)\s+(\d+)\s+(\S+)\s*(.*)$/);

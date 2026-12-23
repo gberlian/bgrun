@@ -28,10 +28,9 @@ function flattenConfig(obj: any, prefix = ""): Record<string, string> {
 export async function parseConfigFile(
   configPath: string,
 ): Promise<Record<string, string>> {
-  // @note t suffix solves caching issue with env variables when using --watch flag
-  const importPath = `${configPath}?t=${Date.now()}`;
-  const parsedConfig = await import(importPath).then((m) => m.default);
-  return flattenConfig(parsedConfig);
+  // Parsed, never imported: an import runs code when the file is a link to a script.
+  const text = await Bun.file(configPath).text();
+  return flattenConfig(configPath.endsWith(".json") ? JSON.parse(text) : Bun.TOML.parse(text));
 }
 
 export async function loadConfigEnv(

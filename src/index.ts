@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { enterStartFolder } from "./cli-home";
 import { spawnProcess } from "./process-spawn";
 
 import { parseArgs } from "util";
@@ -446,6 +447,7 @@ async function handleJob(args: string[]): Promise<number> {
 
 // Re-running parseArgs logic properly
 async function run() {
+  enterStartFolder();
   const rawArgs = Bun.argv.slice(2);
   const forwarded = await forwardCommand(rawArgs);
   if (forwarded !== null) process.exit(forwarded);

@@ -35,8 +35,8 @@ export async function showDetails(name: string) {
 ${chalk.bold("Process Details:")}
 ${chalk.gray("═".repeat(50))}
 ${chalk.cyan.bold("Name:")} ${proc.name}
-${chalk.yellow.bold("PID:")} ${isRunning ? displayPid : "-"}${portDisplay ? `\n${chalk.hex("#FF6B6B").bold("Port:")} ${portDisplay}` : ""}
-${chalk.bold("Status:")} ${isRunning ? chalk.green.bold("● Running") : chalk.red.bold("○ Stopped")}
+${chalk.yellow.bold("PID:")} ${snapshot.state === "stopped" ? "-" : displayPid}${portDisplay ? `\n${chalk.hex("#FF6B6B").bold("Port:")} ${portDisplay}` : ""}
+${chalk.bold("Status:")} ${isRunning ? chalk.green.bold("● Running") : snapshot.state === "unknown" ? chalk.yellow.bold("? Unknown") : chalk.red.bold("○ Stopped")}
 ${chalk.magenta.bold("Runtime:")} ${runtime}
 ${chalk.blue.bold("Working Directory:")} ${proc.workdir}
 ${chalk.white.bold("Command:")} ${proc.command}
