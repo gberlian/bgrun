@@ -137,7 +137,13 @@ Anonymous managed start:
 bgrun -- bun run server.ts
 ```
 
-This generates a date-based name such as `april-fifth`. If that name already exists, bgrun appends `-hhmmss`.
+`--command` takes one program and its arguments. For `;`, `|` or `>`, start a shell:
+
+```bash
+bgrun --name my-api -- sh -c "./prepare.sh; exec bun run server.ts"
+```
+
+Without `--name`, bgrun generates a date-based name such as `april-fifth`. If that name already exists, bgrun appends `-hhmmss`.
 
 Short form — if you're already *in* the project directory:
 
@@ -818,15 +824,19 @@ bgrun --user shop --name shop --directory /opt/shop --command "bun server.ts" --
   --after-start "/opt/shop/announce.sh"
 ```
 
-| Option | Effect | Needs |
-|---|---|---|
-| `--memory-limit`, `--cpu-limit`, `--process-limit` | Enforced by Linux for the service and everything it starts | Linux, run as root with `--user` |
-| `--read-only` | Read-only system, private `/tmp`, `/var/tmp` and `/dev`, other processes hidden, no new privileges | Linux with bubblewrap (`bwrap`), an account other than root |
-| `--writable <path>`, `--hide <path>` | Exceptions to `--read-only`; repeatable. The most specific path wins. The bgrun home is always hidden. Logs, `--env-file` and the config file must lie outside the writable folders; `--no-config` skips the config file | as `--read-only` |
-| `--umask <mask>` | Permissions of new files | |
-| `--after-start <cmd>` | Runs after every start, with the same isolation, for at most 60 seconds. A failure goes to `--history` | |
+| Option | SDK field | Effect | Needs |
+|---|---|---|---|
+| `--memory-limit 768m` | `memoryLimitMb: 768` | Linux ends the service at the limit and the guard starts it again; turns the guard on | Linux, run as root: with `--user <account>`, or for root's own services |
+| `--cpu-limit 2.5` | `cpuLimit: 2.5` | Processor cores for the service and everything it starts | as `--memory-limit` |
+| `--process-limit 512` | `processLimit: 512` | Processes and threads at once | as `--memory-limit` |
+| `--read-only` | `sandbox: {}` | Read-only system, private `/tmp`, `/var/tmp` and `/dev`, other processes hidden, no new privileges | Linux with bubblewrap (`bwrap`), an account other than root |
+| `--writable <path>`, `--hide <path>` | `sandbox: { writable: [], hide: [] }` | Exceptions to `--read-only`, which they turn on; repeatable. The most specific path wins. The bgrun home is always hidden. Logs, `--env-file` and the config file must lie outside the writable folders; `--no-config` skips the config file | as `--read-only` |
+| `--umask 0077` | `umask: "0077"` | Permissions of new files | |
+| `--after-start <cmd>` | `afterStart` | Shell command after every start, with the same isolation, for at most 60 seconds. A failure goes to `--history` | |
 
-bgrun refuses to start a service when it cannot apply one of these. On macOS the limits and `--read-only` are not supported.
+bgrun refuses to start a service when it cannot apply one of these. On macOS it refuses the limits, `--read-only`, `--writable` and `--hide`; `--umask` and `--after-start` work.
+
+To remove a saved option, pass `null` for its SDK field to `restart`.
 
 At the process limit Linux refuses new processes and the service runs on; the guard records it in `--history`. Without `--read-only`, a hostile service could lift its own limits, because they belong to its account.
 
@@ -845,6 +855,13 @@ bgrun --user shop-test job --directory /opt/shop --run-timeout 900 --memory-limi
 ```typescript
 const { exitCode, timedOut, outOfMemory, stdout } = await b.job({ argv: ["bun", "test"], cwd: "/opt/shop", runTimeoutSeconds: 900 })
 ```
+
+| Option | SDK field | Effect |
+|---|---|---|
+| `--every <s>` | `everySeconds` | Runs the command again this many seconds after it ended; turns the guard on |
+| `--run-timeout <s>` | `runTimeoutSeconds` | Ends a run that takes longer. With `--every` it needs the `timeout` command, which macOS lacks: `brew install coreutils` |
+
+`job` also takes the limits, isolation, `--umask`, `--env-file` and `--stop-timeout`. It ignores `--after-start`, `--every` and `--group`.
 
 ---
 
@@ -1009,6 +1026,7 @@ All state lives in `~/.bgr/`. To reset everything, delete this directory.
 | `--watch` | Auto-restart on file changes | `false` |
 | `--stdout <path>` | Custom stdout log path | `~/.bgr/<name>-out.txt` |
 | `--stderr <path>` | Custom stderr log path | `~/.bgr/<name>-err.txt` |
+| `--home <path>` | Separate bgrun home with its own services and guard | `~/.bgr` |
 | `--db <path>` | Custom SQLite database path | `~/.bgr/bgr.sqlite` |
 | `--json` | Output process list as JSON | `false` |
 | `--json-full` | Verify status and ports before JSON output | `false` |
