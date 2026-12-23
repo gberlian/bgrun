@@ -86,6 +86,10 @@ What a guarded service inherits:
 
 ![[../src/platform.ts#inspectManagedProcess]]
 
+![[../src/platform.ts#isExiting]]
+
+![[../src/platform.ts#inspectOnce]]
+
 ![[../src/platform.ts#proveUnmarkedProcess]]
 
 ![[../src/db.ts#lastStartedPid]]

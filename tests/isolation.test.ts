@@ -250,3 +250,21 @@ sandboxed('an isolated service cannot change what bgrun uses outside the isolati
   }
   expect(running('sleep 4209')).toBe(false);
 });
+
+test.skipIf(process.platform !== 'linux')('a service that is just ending is never unknown and can be removed', async () => {
+  writeFileSync(join(root, 'big.js'), `const kept = []; for (let i = 0; i < 32; i++) kept.push(Buffer.alloc(8 << 20, 1));
+require('fs').writeFileSync('full', ''); setInterval(() => kept.length, 1000);`);
+  for (let round = 0; round < 4; round++) {
+    rmSync(join(root, 'full'), { force: true });
+    const { pid } = await b.start({ name: 'ending', command: 'bun big.js', cwd: root });
+    await until(() => existsSync(join(root, 'full')));
+    await b.get('ending');
+    process.kill(pid!, 'SIGKILL');
+    const seen = new Set<string>();
+    const deadline = Date.now() + 5_000;
+    while (!seen.has('stopped') && Date.now() < deadline) seen.add((await b.get('ending'))!.status);
+    expect([...seen]).toContain('stopped');
+    expect([...seen]).not.toContain('unknown');
+    await b.remove('ending');
+  }
+});

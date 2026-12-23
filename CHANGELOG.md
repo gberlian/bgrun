@@ -34,4 +34,5 @@
 - Isolation: the bgrun home is always hidden and cannot be moved away. Logs, env file and config file inside a writable folder are refused.
 - Isolation: a `--hide` path that was removed after the first start no longer blocks a restart.
 - Changed: a `.toml` config file is parsed and never run as code, also when it is a link to a script. `--user` ignores `bunfig.toml` and `.config.toml` in the home of the account.
+- Fix: stop, restart and remove no longer fail with "Cannot prove ownership" while Linux is ending the service.
 - Kept: Windows port-inheritance fix.

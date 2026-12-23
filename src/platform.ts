@@ -407,6 +407,35 @@ export async function inspectManagedProcess(
   startIdentity: string,
   command?: string,
 ): Promise<ManagedProcessInspection> {
+  const docker = /docker run|docker-compose up|docker compose up/.test(command ?? "");
+  const deadline = Date.now() + 5_000;
+  while (true) {
+    const result = await inspectOnce(pid, processName, startIdentity, command);
+    if (result !== "unknown" || docker || !isExiting(pid) || Date.now() > deadline) return result;
+    await Bun.sleep(20);
+    clearProcessRunningCache(pid);
+  }
+}
+
+/** Linux hides the environment of a process that is ending, so its markers cannot be read for a moment. */
+function isExiting(pid: number): boolean {
+  if (process.platform !== "linux") return false;
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    const PF_EXITING = 0x4;
+    return /^[ZX]/.test(fields[0]!) || (Number(fields[6]) & PF_EXITING) !== 0;
+  } catch (error) {
+    return ["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "");
+  }
+}
+
+async function inspectOnce(
+  pid: number,
+  processName: string,
+  startIdentity: string,
+  command?: string,
+): Promise<ManagedProcessInspection> {
   if (!Number.isInteger(pid) || pid <= 0) return "dead";
   const docker = /docker run|docker-compose up|docker compose up/.test(command ?? "");
   // The start time proves the process. Its command line may change, as in a script that ends with exec.
