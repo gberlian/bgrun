@@ -1,307 +1,140 @@
 ---
 name: bgrun
-description: Lightweight Bun process manager. Use bgrun to start, stop, restart, watch, and monitor background processes — with built-in web dashboard, TOML config, Docker support, and programmatic API.
+description: Use to start, restart, stop or inspect any app, tunnel or background job, on this machine or a server. Everything runs through bgrun; never create a systemd unit or timer, or add another supervisor.
 ---
 
-# bgrun — Bun Background Runner
+# bgrun
 
-**Use `bgrun` to manage long-running processes.** It handles spawning, PID tracking, log capture, port detection, file watching, and provides a web dashboard — all backed by SQLite.
+## The rule
 
-## Quick Reference
+**Every app, tunnel and job runs through bgrun.**
+
+- Never create, enable or generate a systemd unit, timer or path, and never use `systemd-run`.
+- Never add another supervisor: no pm2, no hand-written launchd agent or cron line, no `nohup` or `&`. `bgrun boot install` makes the one boot entry bgrun needs.
+- If bgrun lacks something, add it to bgrun. Do not work around it.
+
+This text describes bgrun 4.3.0; check with `bgrun --version`.
+
+## Start
 
 ```bash
-# Install globally
-bun install -g bgrun
-
-# Start a process
-bgrun --name my-api --command "bun run server.ts" --directory ~/projects/api
-
-# List all processes
-bgrun
-
-# Watch all managed processes in an interactive screen
-bgrun top
-
-# Print one resource snapshot
-bgrun top --once
-
-# Resource flags implicitly enter top
-bgrun --cpu --system
-
-# View process details
-bgrun my-api
-
-# View logs
-bgrun my-api --logs
-
-# Stop / restart / delete
-bgrun --stop my-api
-bgrun --restart my-api
-bgrun --delete my-api
-
-# Launch web dashboard
-bgrun --dashboard
+bgrun --name my-api --directory /path/to/app --command 'bun run server.ts' \
+  --env-file /path/to/app.env --guard --stop-timeout 20 --group shop
 ```
 
----
+| Option | SDK | Effect |
+|---|---|---|
+| `--guard` | `guard` | restarts it after a crash, with growing pauses if it keeps crashing |
+| `--env-file` | `envFile` | `KEY=VALUE` file, `chmod 600`, read at every start |
+| `--stop-timeout` | `stopTimeoutMs` | seconds (SDK: ms) to finish before it is killed; default 10 s |
+| `--group` | `group` | for `bgrun --filter shop` |
+| `--umask 0077` | `umask` | permissions of new files |
+| `--after-start '<cmd>'` | `afterStart` | runs after every start, at most 60 s; a failure goes to `--history` |
+| `--no-config` | | skips the `.config.toml` in the service folder, which is otherwise loaded as variables |
+| `--force` | | replaces the service of that name |
 
-## Architecture
+- Put secrets only in the env file: other environment values are shown by `--json`.
+- A guarded service does not inherit your shell's variables. Pass what it needs.
+- Every option is saved and applied again at each restart, recovery and boot. Change one with `bgrun --restart my-api <option>`.
 
-```
-src/
-├── index.ts           # CLI entry point — parseArgs + command dispatch
-├── api.ts             # Public API re-exports (package entry: "bgrun")
-├── build.ts           # Bun.build script for CLI binary
-├── db.ts              # SQLite database (sqlite-zod-orm) — schema, queries, mutations
-├── types.ts           # CommandOptions interface
-├── platform.ts        # Cross-platform process management (Windows + Unix)
-├── utils.ts           # Utility functions (parseEnv, runtime calc, tailFile, version)
-├── config.ts          # TOML/TS config file parser → env vars
-├── logger.ts          # Boxen-based announce/error display
-├── table.ts           # Terminal table rendering (hybrid horizontal + vertical tree)
-├── server.ts          # Dashboard HTTP server (Melina.js)
-└── commands/
-    ├── run.ts         # Start/restart a process
-    ├── list.ts        # Stream process status lines or emit JSON
-    ├── top.ts         # Live CPU/RAM/ports monitor
-    ├── logs.ts        # Show stdout/stderr logs
-    ├── details.ts     # Show detailed process info
-    ├── watch.ts       # Watch mode — auto-restart on file changes
-    └── cleanup.ts     # Stop, delete, clean, nuke commands
-
-dashboard/
-└── app/               # Melina.js file-based routing
-    ├── layout.tsx      # Root layout (header, version badge)
-    ├── page.tsx        # Server-rendered page shell
-    ├── page.client.tsx # Client interactivity (DOM manipulation, polling)
-    ├── globals.css     # Dashboard styles
-    └── api/            # REST API routes
-        ├── processes/  # GET list, DELETE by name
-        ├── logs/       # GET stdout/stderr by name
-        ├── start/      # POST create process
-        ├── stop/       # POST stop by name
-        ├── restart/    # POST restart by name
-        └── version/    # GET bgrun version
-
-examples/
-├── guard.ts           # Single-process guard (auto-restart)
-├── guard-all.ts       # Multi-process guard (memory limits, restart intervals)
-├── table.ts           # Table rendering demo
-├── long-worker.js     # Test worker (long-running)
-└── test-worker.js     # Test worker (short-lived)
-
-tests/
-├── bgr.test.ts        # Integration tests (process start, config persistence)
-└── table.test.ts      # Unit tests (column width calculation, rendering)
-```
-
----
-
-## Lifecycle invariants
-
-- Never terminate a PID unless the registered process birth identity proves ownership.
-- Serialize lifecycle mutation with a per-process filesystem lock.
-- Persist process intent and ownership evidence; derive running state from live inspection.
-- Keep a spawned child locally owned until startup verification and registry replacement succeed, and clean it up on failure.
-- Restart recomputes configuration from the stored config path plus environment intent metadata.
-- The lifecycle intentionally does not use revision tokens, desired-state records, launch tokens, or pending-launch transaction state.
-
-## Key Concepts
-
-### Database (`src/db.ts`)
-
-- Uses `sqlite-zod-orm` with a single `process` table
-- Schema fields: `pid`, `workdir`, `command`, `name`, `env`, `configPath`, `stdout_path`, `stderr_path`, `timestamp`
-- DB file lives at `~/.bgr/bgr_v2.sqlite` (configurable via `DB_NAME` env)
-- `retryDatabaseOperation()` handles `SQLITE_BUSY` with exponential backoff
-
-### Process Model (`src/types.ts` + `src/db.ts`)
-
-- `CommandOptions` — CLI input (name, command, directory, flags)
-- `Process` — DB record type (inferred from Zod schema + `id`)
-
-### Platform Layer (`src/platform.ts`)
-
-All process operations are cross-platform (Windows `taskkill`/`wmic`/`netstat` vs Unix `kill`/`ps`/`ss`/`lsof`):
-
-- `isProcessRunning(pid)` — checks PID or Docker container status
-- `terminateProcess(pid)` — kills children first, then parent
-- `getProcessPorts(pid)` — OS-level port detection via `netstat`/`ss`
-- `killProcessOnPort(port)` — force-kill anything on a port
-- `findChildPid(parentPid)` — traverse process tree to find leaf PID
-- `getShellCommand(cmd)` — returns `["cmd", "/c", cmd]` or `["sh", "-c", cmd]`
-
-### Config System (`src/config.ts`)
-
-TOML/TS config files are flattened to env vars:
-```
-{ server: { port: 3000 } }  →  SERVER_PORT=3000
-```
-
-### CLI Flow (`src/index.ts`)
-
-1. `parseArgs()` extracts flags and positionals
-2. Internal `--_serve` flag → start dashboard HTTP server
-3. `--dashboard` → spawn the dashboard as a bgrun-managed process
-4. Other flags dispatch to command handlers in `src/commands/`
-5. Default: no args → `showAll()`, name only → `showDetails(name)`
-
----
-
-## Development Workflow
-
-### Build
+## Limits and isolation (Linux)
 
 ```bash
-bun run build    # Compiles src/index.ts → dist/index.js (ESM, external packages)
+# as root, for the account that runs the app
+bgrun --user shop --name shop --directory /opt/shop --command 'bun server.ts' --guard --no-config \
+  --memory-limit 768m --cpu-limit 2.5 --process-limit 512 \
+  --read-only --writable /var/lib/shop --hide /srv/other
 ```
 
-### Test
+| Option | SDK | Effect |
+|---|---|---|
+| `--memory-limit 768m` | `memoryLimitMb` | Linux ends the service at the limit; the guard starts it again and records `memory` |
+| `--cpu-limit 2.5` | `cpuLimit` | processor cores |
+| `--process-limit 512` | `processLimit` | processes and threads; more are refused and recorded as `process_limit` |
+| `--read-only` | `sandbox: {}` | read-only system, private `/tmp` and `/dev`, other processes hidden, no new privileges |
+| `--writable <path>` | `sandbox.writable` | a folder it may write to; repeatable |
+| `--hide <path>` | `sandbox.hide` | a file or folder it cannot see; repeatable |
+
+- Limits need root with `--user`. Isolation needs bubblewrap and an account other than root.
+- bgrun refuses the start when it cannot apply one of these. macOS supports none of them.
+- Keep logs, the env file and the config file outside the writable folders, or the start is refused.
+- Stop ends every process the service started, including detached ones. On macOS a process that detached and lost its parent is not found.
+
+## Jobs
 
 ```bash
-bun test                       # Run all tests
-bun test tests/table.test.ts   # Run table tests only
-bun test tests/bgr.test.ts     # Run integration tests (spawns processes)
+# repeating: 15 s after each run ended, so runs never overlap
+bgrun --name check --directory /opt/shop --command /opt/shop/check.sh --every 15 --run-timeout 60
+
+# once: prints the output, returns the exit code (124 after the time limit), leaves nothing running
+bgrun --user shop job --directory /opt/shop --run-timeout 900 -- bun test
 ```
 
-### Run locally (dev)
+SDK: `everySeconds` and `runTimeoutSeconds` with `start`; `await b.job({ argv, cwd, runTimeoutSeconds })` returns `exitCode`, `timedOut`, `outOfMemory`, `stdout` and `stderr`.
+
+## Inspect and control
 
 ```bash
-bun run src/index.ts --help                   # CLI help
-bun run src/index.ts --name test --command "bun --version" --directory .
-bun run src/index.ts                          # List processes
-bun run src/index.ts --dashboard              # Launch dashboard
+bgrun --json                       # all services; --json-full adds checked status and ports
+bgrun my-api --logs --lines 50     # --log-stderr for errors only; --times, --since
+bgrun my-api --history             # starts, stops, guard restarts and limits reached
+bgrun --restart my-api             # after changing its code or env file
+bgrun --stop my-api                # stays stopped, also after a reboot, until --restart
+bgrun my-api --guard               # or --guard-off
+bgrun --delete my-api              # stop it and forget it
 ```
 
-### Publish
+`running` only means the process exists: request its address and read its logs too. `unknown` means bgrun could not find out; it does not mean stopped.
+
+## Start at boot
 
 ```bash
-bun run build
-npm publish
+bgrun boot install                 # once per account; brings back every guarded service
+bgrun boot status
+bgrun boot remove
 ```
 
----
+On a server run it as root with `--user <account>`, so the services stay outside cron's process group. On macOS it works while the user is logged in.
 
-## Common Tasks
+## Accounts and other machines
 
-### Adding a new CLI flag
+Each Linux account has its own services, guard and boot entry.
 
-1. Add the flag to `parseArgs()` options in `src/index.ts`
-2. Add it to the `showHelp()` text
-3. Handle it in the command dispatch section of `run()`
-4. If it needs new types, add to `CommandOptions` in `src/types.ts`
-5. Export new functionality from `src/api.ts` if it should be public
+```bash
+bgrun --user shop --restart my-api             # as root
+bgrun --all-users                              # one list; also finds the service a command names
+bgrun --host root@server --user shop --json    # over your existing SSH key; no port is opened
+```
 
-### Adding a new dashboard API endpoint
+## SDK
 
-1. Create `dashboard/app/api/<endpoint>/route.ts`
-2. Export handler functions: `GET`, `POST`, `DELETE`, etc.
-3. Import from `../../src/...` for database/platform access
+Code that manages services uses the SDK, not shell commands:
 
-### Modifying the database schema
+```ts
+import { createBgrun } from "bgrun";
 
-1. Update the Zod schema in `src/db.ts`
-2. The `Process` type is auto-inferred from the schema
-3. Update any insert/query functions that reference changed fields
-4. Bump the database filename version suffix if migration is needed
-
----
-
-## Environment Variables
-
-| Variable | Description |
-|----------|-------------|
-| `BGRUN_HOME` | bgrun state directory (default: `~/.bgr`) |
-| `BGRUN_DB` | SQLite filename or absolute path (default: `bgrun.sqlite`) |
-| `DB_NAME` | Custom database file name (default: `bgr`) |
-| `BGR_GROUP` | Assign process to a group for `--filter` |
-| `BUN_PORT` | Explicit dashboard port (no fallback) |
-| `BGR_KEEP_ALIVE` | `true` when the guard restarts this service (`--guard`) |
-| `BGR_MEMORY_LIMIT_MB` | Memory limit in MiB (`--memory-limit`) |
-| `BGR_STOP_TIMEOUT_MS` | Time between stop signal and forced kill (`--stop-timeout`) |
-| `BGR_ENV_FILE` | Path of the private environment file (`--env-file`) |
-| `BGR_CPU_LIMIT`, `BGR_PROCESS_LIMIT` | Limits enforced by Linux (`--cpu-limit`, `--process-limit`) |
-| `BGR_READ_ONLY`, `BGR_WRITABLE`, `BGR_HIDE`, `BGR_UMASK` | Isolation (`--read-only`, `--writable`, `--hide`, `--umask`) |
-| `BGR_AFTER_START` | Command after every start (`--after-start`) |
-| `BGR_EVERY_S`, `BGR_RUN_TIMEOUT_S` | Repeating job (`--every`, `--run-timeout`) |
-| `BGR_RESTART_INTERVAL` | Auto-restart interval in minutes for guard scripts |
-
----
-
-## Programmatic API
-
-Prefer the high-level SDK. The default export is a lazy singleton:
-
-```typescript
-import bgrun from "bgrun"
-
-bgrun.configure({ home: ".data/bgrun" })
-
-await bgrun.start({
-  name: "api",
+const b = createBgrun();           // this account; { host: "root@server", user: "shop" } for a server
+await b.ensure({                   // starts it, or leaves the running one alone
+  name: "my-api",
   command: "bun run server.ts",
-  cwd: "./server",
-})
-
-await bgrun.restart("api")
-await bgrun.stop("api")
-console.log(await bgrun.list())
+  cwd: "/path/to/app",
+  env: { PORT: "4000" },
+  group: "shop",
+  guard: true,
+});
+await b.list({ group: "shop" });   // status, pid, ports
+await b.logs("my-api", { lines: 50 });
+await b.history("my-api");
+await b.restart("my-api");
+await b.stop("my-api");
+await b.start({ name: "my-api" }); // again, with everything saved
+await b.remove("my-api");          // stops it and deletes its logs
 ```
 
-For isolated stores or reusable libraries, create an explicit instance:
+For an isolated test, pass `home: "/tmp/some-folder"` (`--home` on the command line).
 
-```typescript
-import { createBgrun } from "bgrun"
+## Do not
 
-const manager = createBgrun({
-  home: ".data/bgrun",
-  db: "processes.sqlite",
-})
-
-await manager.ensure({
-  name: "worker",
-  command: "bun run worker.ts",
-  cwd: "./worker",
-})
-```
-
-Primary methods: `start`, `ensure`, `restart`, `stop`, `remove`, `get`, `list`, `logs`, and `resources`.
-
-Use low-level exports such as `db`, `terminateProcess`, and direct row mutation only for advanced tooling. `handleRun` and `handleStop` are compatibility exports, not the preferred SDK API.
-
----
-
-## Full CLI Reference
-
-| Option | Description |
-|--------|-------------|
-| `--name <name>` | Process name (required for start) |
-| `--command <cmd>` | Command to execute (required for start) |
-| `--directory <path>` | Working directory (required for start) |
-| `--config <path>` | Config file (default: `.config.toml`) |
-| `--force` | Kill existing + clean ports |
-| `--fetch` | Git pull before start |
-| `--watch` | Auto-restart on file changes |
-| `--stdout <path>` | Custom stdout path |
-| `--stderr <path>` | Custom stderr path |
-| `--json` | Fast JSON output for list |
-| `--json-full` | Verified JSON with status and ports |
-| `--filter <group>` | Filter by `BGR_GROUP` |
-| `--top` | Alias for `bgrun top` |
-| `--once` | Top: print one snapshot and exit |
-| `--cpu` | Enter top and sort by CPU |
-| `--memory` | Enter top and sort by memory |
-| `--ports` | Enter top and show listeners only |
-| `--system` | Enter top and include system processes |
-| `--logs` | Show logs |
-| `--log-stdout` | Stdout only |
-| `--log-stderr` | Stderr only |
-| `--lines <n>` | Number of log lines |
-| `--stop <name>` | Stop a process |
-| `--restart <name>` | Restart a process |
-| `--delete <name>` | Delete a process |
-| `--clean` | Remove stopped processes |
-| `--nuke` | Delete ALL processes |
-| `--dashboard` | Launch web dashboard |
-| `--port <n>` | Dashboard port (default: 3000) |
-| `--version` | Show version |
+- `--stop-all`, `--restart-all`, `--nuke`, `--clean`: they act on every service of the account, including other projects'.
+- `--force` or `--kill-port` before checking whose service or port it is: they kill it.
+- Restart the service you are running inside: it ends your own task.

@@ -35,4 +35,9 @@
 - Isolation: a `--hide` path that was removed after the first start no longer blocks a restart.
 - Changed: a `.toml` config file is parsed and never run as code, also when it is a link to a script. `--user` ignores `bunfig.toml` and `.config.toml` in the home of the account.
 - Fix: stop, restart and remove no longer fail with "Cannot prove ownership" while Linux is ending the service.
+- Changed: `--memory-limit` (`memoryLimitMb`) is always a limit enforced by Linux. Where bgrun cannot apply it, the start is refused. `BGR_MEMORY_LIMIT` in the environment still lets the guard restart a service above a size.
+- Changed: isolation is refused for services of root, which could act outside it.
+- `--history` records when a service reaches its process limit.
+- Fix: a start with `--after-start` returns as soon as that command has ended.
+- Fix: `bgrun --home <path> job` and `bgrun --home <path> boot` no longer start a service with that name.
 - Kept: Windows port-inheritance fix.

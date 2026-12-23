@@ -3,7 +3,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { addHistoryEntry } from './db';
 import { getBgrHome, getDatabasePath } from './paths';
 import { spawnProcess } from './process-spawn';
-import { usableGroup } from './service-group';
+import { assertLimits, systemName } from './service-group';
 
 const AFTER_START_LIMIT_MS = 60_000;
 
@@ -28,12 +28,13 @@ export type LaunchCheck = { saved?: Record<string, string>; opens?: string[] };
 
 /** Refuse settings this machine cannot enforce, before a running service is touched. */
 export function assertLaunchable(env: Record<string, string>, { saved = {}, opens = [] }: LaunchCheck = {}): void {
-  if ((env.BGR_CPU_LIMIT || env.BGR_PROCESS_LIMIT) && !usableGroup())
-    throw new Error('CPU and process limits need Linux and root: run it as root with --user <account>');
+  assertLimits(env);
   if (env.BGR_RUN_TIMEOUT_S && !Bun.which('timeout')) throw new Error('A time limit per run needs the timeout command');
   if (env.BGR_READ_ONLY !== 'true') return;
-  if (process.platform !== 'linux' || !Bun.which('bwrap'))
-    throw new Error('A read-only system needs Linux with bubblewrap installed (the bwrap command)');
+  if (process.platform !== 'linux') throw new Error(`Isolation (--read-only) is not supported on ${systemName()}`);
+  if (!Bun.which('bwrap')) throw new Error('Isolation (--read-only) needs bubblewrap (the bwrap command)');
+  // Root could still ask other programs, such as Docker, over their sockets to act outside the isolation.
+  if (process.getuid!() === 0) throw new Error('Isolation (--read-only) cannot hold root: run the service as another account with --user <account>');
   // A wrong path is refused when it is given. One that is removed later has nothing left to hide.
   const known = list(saved.BGR_HIDE);
   for (const path of list(env.BGR_HIDE)) {
@@ -113,7 +114,7 @@ export function serviceArgv(argv: string[], { env, directory, group }: LaunchCon
 }
 
 export function enterArgv(argv: string[], group: string | null, umask = ''): string[] {
-  const enter = '[ -z "$1" ] || echo 0 > "$1/cgroup.procs" || exit 126; [ -z "$2" ] || umask "$2"; shift 2; exec "$@"';
+  const enter = '[ -z "$1" ] || echo 0 > "$1/cgroup.procs" || exit 126; [ -z "$2" ] || umask "$2" || exit 126; shift 2; exec "$@"';
   return ['/bin/sh', '-c', enter, 'sh', group ?? '', umask, ...argv];
 }
 
@@ -127,19 +128,26 @@ export async function runAfterStart(
   if (!command) return;
   let pid = 0;
   let failure: Record<string, unknown> | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const child = await spawnProcess(
       serviceArgv(['/bin/sh', '-c', command], { ...context, env: { ...context.env, BGR_EVERY_S: '' } }),
       { cwd: resolve(context.directory), stdin: 'ignore', detached: true, ...options },
     );
     pid = child.pid;
-    const code = await Promise.race([child.exited, Bun.sleep(AFTER_START_LIMIT_MS).then(() => null)]);
+    const late = new Promise<null>((done) => {
+      timer = setTimeout(() => done(null), AFTER_START_LIMIT_MS);
+    });
+    const code = await Promise.race([child.exited, late]);
     if (code === null) {
       process.kill(-pid, 'SIGKILL');
       failure = { error: `still running after ${AFTER_START_LIMIT_MS / 1000} s` };
     } else if (code !== 0) failure = { exitCode: code };
   } catch (error) {
     failure = { error: error instanceof Error ? error.message : String(error) };
+  } finally {
+    // A pending timer would keep the command line open until the limit.
+    clearTimeout(timer);
   }
   if (failure) addHistoryEntry(name, 'after_start_failed', pid, failure);
 }

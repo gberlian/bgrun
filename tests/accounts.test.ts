@@ -1,5 +1,7 @@
 import { afterAll, expect, setDefaultTimeout, test } from 'bun:test';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { createBgrun } from '../src/api';
 import { accountsWithServices, createAccountsClient } from '../src/accounts';
 import { groupMembers, groupOfPid } from '../src/service-group';
@@ -42,9 +44,113 @@ rootTest('Linux enforces the limits, and running out of memory touches only that
   const read = (file: string) => readFileSync(`${group}/${file}`, 'utf8').trim();
   expect([read('memory.max'), read('cpu.max'), read('pids.max')]).toEqual([String(160 << 20), '50000 100000', '64']);
   const row = await until('restart for memory', async () => (await one!.history('leak')).find((item) => item.event === 'guard_restart'));
-  expect(row.details.reason).toBe('memory');
+  expect(row.details).toMatchObject({ reason: 'memory', memoryLimitMb: 160 });
+  // It leaks again at once, so its new process may already have ended when it is read.
+  const again = await until('the limit after the restart', async () => {
+    const pid = (await one!.get('leak'))?.pid;
+    const next = pid ? groupOfPid(pid) : null;
+    try {
+      return next && next !== group ? readFileSync(`${next}/memory.max`, 'utf8').trim() : null;
+    } catch {
+      return null;
+    }
+  });
+  expect(again).toBe(String(160 << 20));
   await one!.remove('leak');
   expect((await one!.get('calm'))!.pid).toBe(calm.pid);
+});
+
+const SIEGE = `D=$1; S=$2; G=/sys/fs/cgroup/bgrun
+{
+  touch /etc/bgrun-siege && echo wrote /etc
+  touch "$D/../outside" && echo wrote outside
+  cat "$S/key"
+  [ $(ls /proc | grep -c '^[0-9]') -gt 12 ] && echo sees other processes
+  for f in $(find $G -name pids.max -o -name memory.max); do echo max > $f && echo raised $f; done
+  for f in $(find $G -name cgroup.procs); do echo 0 > $f && echo moved to $f; done
+  unshare -Urm sh -c 'mount -o remount,bind,rw / && touch "$0/../outside" && echo wrote after remount' "$D"
+  unshare -Urm sh -c 'umount "$0" && cat "$0/key"' "$S"
+  unshare -UrmC sh -c 'mount -t cgroup2 none /mnt && for f in pids.max memory.max; do echo max > /mnt/$f && echo raised $f in a namespace; done'
+  echo done
+} > "$D/part" 2>/dev/null
+mv "$D/part" "$D/report"
+(env -i setsid sleep 4311 &)
+( i=0; while [ $i -lt 60 ]; do sleep 4312 & i=$((i+1)); done ) 2>/dev/null
+exec sleep 4313
+`;
+
+rootTest('an isolated service cannot pass its limits, write outside, read what is hidden or leave a child, also after a restart by the guard', async () => {
+  const [uid, gid, , folder] = Bun.spawnSync(['getent', 'passwd', users[0]!]).stdout.toString().split(':').slice(2);
+  const data = join(folder!, 'siege-data');
+  const secret = join(folder!, 'siege-secret');
+  for (const path of [data, secret]) mkdirSync(path);
+  writeFileSync(join(secret, 'key'), 'SECRET\n');
+  writeFileSync(join(folder!, 'siege.sh'), SIEGE);
+  for (const path of [data, secret, join(secret, 'key'), join(folder!, 'siege.sh')]) chownSync(path, Number(uid), Number(gid));
+  const report = join(data, 'report');
+  try {
+    let { pid } = await one!.start({
+      name: 'siege', cwd: folder!, argv: ['/bin/sh', join(folder!, 'siege.sh'), data, secret], guard: true, stopTimeoutMs: 1_000,
+      memoryLimitMb: 128, processLimit: 24, sandbox: { writable: [data], hide: [secret] },
+    });
+    for (const round of [1, 2]) {
+      await until('the report', () => existsSync(report));
+      expect([round, readFileSync(report, 'utf8')]).toEqual([round, 'done\n']);
+      const row = await until('the refused processes in the history', async () =>
+        (await one!.history('siege')).find((item) => item.event === 'process_limit' && item.pid === pid), 90_000);
+      expect(row.details.processLimit).toBe(24);
+      expect(Number(readFileSync(`${groupOfPid(pid!)}/pids.current`, 'utf8'))).toBeLessThanOrEqual(24);
+      if (round === 2) break;
+      rmSync(report);
+      const before = pid;
+      process.kill(pid!, 'SIGKILL');
+      pid = await until('siege again', async () => {
+        const now = (await one!.get('siege'))?.pid;
+        return now && now !== before ? now : null;
+      });
+    }
+    const group = groupOfPid(pid!)!;
+    await one!.stop('siege');
+    expect(existsSync(group)).toBe(false);
+    expect(running('sleep 431[123]')).toBe(false);
+    expect(existsSync('/etc/bgrun-siege') || existsSync(join(folder!, 'outside'))).toBe(false);
+  } finally {
+    await one!.remove('siege').catch(() => {});
+    for (const path of [data, secret, join(folder!, 'siege.sh')]) rmSync(path, { recursive: true, force: true });
+  }
+});
+
+rootTest('root runs its own jobs within limits, and its guard returns outside the group of cron', async () => {
+  const home = mkdtempSync(join(homedir(), 'own-'));
+  const own = createBgrun({ home, db: join(home, 'bgrun.sqlite') });
+  const before = crontab();
+  try {
+    await expect(own.start({ name: 'box', ...sleeper(4320), sandbox: {} })).rejects.toThrow('cannot hold root');
+    const burst = await own.job({ argv: [process.execPath, '-e', 'const k=[];for(;;)k.push(Buffer.alloc(8<<20,1))'], cwd: '/', memoryLimitMb: 128, runTimeoutSeconds: 30 });
+    expect(burst).toMatchObject({ outOfMemory: true, timedOut: false });
+    const tick = await own.start({
+      name: 'tick', cwd: '/', argv: ['/bin/sh', '-c', `echo run >> ${home}/ticks`], everySeconds: 1, runTimeoutSeconds: 5, memoryLimitMb: 96,
+    });
+    expect(groupOfPid(tick.pid!)).toStartWith('/sys/fs/cgroup/bgrun/root/s-');
+    await until('three runs', () => existsSync(`${home}/ticks`) && readFileSync(`${home}/ticks`, 'utf8').split('run').length > 3);
+    expect((await own.installBoot()).installed).toBe(true);
+    const guard = (await own.guardStatus()).pid!;
+    process.kill(guard, 'SIGKILL');
+    const next = await until('a new guard', async () => {
+      const { pid } = await own.guardStatus();
+      return pid !== guard ? pid : null;
+    }, 90_000);
+    expect(groupOfPid(next)).toBe('/sys/fs/cgroup/bgrun/root/ctl');
+    expect((await own.get('tick'))!.pid).toBe(tick.pid);
+  } finally {
+    await own.removeBoot();
+    for (const { name } of await own.list()) await own.remove(name);
+    const { pid } = await own.guardStatus();
+    if (pid) process.kill(pid, 'SIGTERM');
+    await Bun.sleep(1_000);
+    rmSync(home, { recursive: true, force: true });
+  }
+  expect(crontab()).toBe(before);
 });
 
 rootTest('stop ends every process in the group of a service, whatever it did to its environment', async () => {

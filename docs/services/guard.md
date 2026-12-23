@@ -8,6 +8,8 @@
 
 ![[../../src/guard-service.ts#checkService]]
 
+![[../../src/guard-service.ts#noteProcessLimit]]
+
 ![[../../src/guard-service.ts#restartService]]
 
 ## Delay after a crash

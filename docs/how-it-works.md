@@ -48,6 +48,8 @@ What a guarded service inherits:
 
 ![[../src/launch.ts#assertLaunchable]]
 
+![[../src/service-group.ts#assertLimits]]
+
 ![[../src/launch.ts#assertOutOfReach]]
 
 ![[../src/launch.ts#sandboxArgv]]

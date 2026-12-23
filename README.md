@@ -758,7 +758,8 @@ One guard process per bgrun home checks all guarded services every 2 seconds.
 | Event | What the guard does |
 |---|---|
 | Crash | Restarts it; repeated crashes wait 1 s, 2 s, 4 s … up to 5 minutes. Two stable minutes reset the delay |
-| Memory above `--memory-limit` | Starts it again after Linux ended it at the limit. Where Linux does not [enforce the limit](#limits-and-isolation), restarts it after three high readings, 2 seconds apart |
+| Memory at `--memory-limit` | Starts it again after Linux ended it, and records `memory` in `--history` |
+| Memory above `BGR_MEMORY_LIMIT` in its environment, such as `500m` | Restarts it after three high readings, 2 seconds apart; works without root and on macOS |
 | `bgrun --stop` | Leaves it stopped, also after a reboot |
 | The guard itself dies | Services keep running; the [boot entry](#start-at-boot) starts the guard again within a minute |
 
@@ -820,12 +821,14 @@ bgrun --user shop --name shop --directory /opt/shop --command "bun server.ts" --
 | Option | Effect | Needs |
 |---|---|---|
 | `--memory-limit`, `--cpu-limit`, `--process-limit` | Enforced by Linux for the service and everything it starts | Linux, run as root with `--user` |
-| `--read-only` | Read-only system, private `/tmp`, `/var/tmp` and `/dev`, other processes hidden, no new privileges | Linux with bubblewrap (`bwrap`) |
+| `--read-only` | Read-only system, private `/tmp`, `/var/tmp` and `/dev`, other processes hidden, no new privileges | Linux with bubblewrap (`bwrap`), an account other than root |
 | `--writable <path>`, `--hide <path>` | Exceptions to `--read-only`; repeatable. The most specific path wins. The bgrun home is always hidden. Logs, `--env-file` and the config file must lie outside the writable folders; `--no-config` skips the config file | as `--read-only` |
 | `--umask <mask>` | Permissions of new files | |
 | `--after-start <cmd>` | Runs after every start, with the same isolation, for at most 60 seconds. A failure goes to `--history` | |
 
-Without root, `--memory-limit` is measured by the guard; the CPU and process limits are refused.
+bgrun refuses to start a service when it cannot apply one of these. On macOS the limits and `--read-only` are not supported.
+
+At the process limit Linux refuses new processes and the service runs on; the guard records it in `--history`. Without `--read-only`, a hostile service could lift its own limits, because they belong to its account.
 
 ---
 
@@ -989,7 +992,7 @@ All state lives in `~/.bgr/`. To reset everything, delete this directory.
 | `--fetch` | Git pull before starting | `false` |
 | `--guard` / `--guard-off` | Turn automatic restart on or off | off |
 | `--env-file <path>` | Private `KEY=VALUE` file, never stored or shown | - |
-| `--memory-limit <size>` | Memory limit, such as `500m`; turns the guard on | - |
+| `--memory-limit <size>` | [Memory limit](#limits-and-isolation) enforced by Linux, such as `500m`; turns the guard on | - |
 | `--cpu-limit <cores>` / `--process-limit <n>` | Limits enforced by Linux | - |
 | `--read-only`, `--writable <path>`, `--hide <path>` | [Isolation](#limits-and-isolation) | - |
 | `--umask <mask>` | Permissions of new files | - |

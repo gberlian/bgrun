@@ -7,7 +7,7 @@ export interface ServiceOptions {
   group?: string;
   /** Restart after a crash and, with the boot entry installed, after a reboot. */
   guard?: boolean;
-  /** Restart when the whole process tree stays above this many MiB. Turns the guard on. null removes it. */
+  /** MiB for the service and everything it starts. Linux ends it at the limit; needs root to place the account. Turns the guard on. null removes it. */
   memoryLimitMb?: number | null;
   /** Time between the stop signal and a forced kill. Default 10 000. */
   stopTimeoutMs?: number;

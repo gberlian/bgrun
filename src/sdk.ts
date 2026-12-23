@@ -300,7 +300,7 @@ class BgrunClient implements Bgrun {
           (key) => (env[key] ?? null) !== settings[key],
         );
         const serviceGroup = serviceGroupOf(existing.pid);
-        const newLimit = changed.some((key) => key === "BGR_CPU_LIMIT" || key === "BGR_PROCESS_LIMIT");
+        const newLimit = changed.some((key) => ["BGR_MEMORY_LIMIT_MB", "BGR_CPU_LIMIT", "BGR_PROCESS_LIMIT"].includes(key));
         // Limits change on the running service when it has its own group.
         if (!changed.some((key) => LAUNCH_KEYS.includes(key)) && !(newLimit && !serviceGroup)) {
           const next = applySettings(env, settings);

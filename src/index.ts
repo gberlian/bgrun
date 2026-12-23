@@ -197,10 +197,10 @@ async function showHelp() {
       --hot                  Restart the managed process when files change
       --force                Force restart existing process
       --env-file <path>      Private KEY=VALUE file; its values are never stored or shown
-      --memory-limit <size>  Such as 500m: a hard limit where root manages the account, otherwise a restart above it
+      --memory-limit <size>  Such as 500m (Linux, needs root)
       --cpu-limit <cores>    Such as 2.5 (Linux, needs root)
       --process-limit <n>    Most processes and threads at once (Linux, needs root)
-      --read-only            Read-only system, private /tmp, no new privileges (Linux with bubblewrap)
+      --read-only            Read-only system, private /tmp, no new privileges (Linux with bubblewrap, not for root)
       --writable <path>      With --read-only: a folder it may write to (repeatable)
       --hide <path>          With --read-only: a file or folder it cannot see (repeatable)
       --umask <mask>         Such as 0077
@@ -469,9 +469,10 @@ async function run() {
     await handleAccountBoot(rawArgs.at(-1)!);
     process.exit(0);
   }
-  if (rawArgs[0] === "job") process.exit(await handleJob(rawArgs.slice(1)));
-  if (rawArgs[0] === "boot") {
-    await handleBoot(rawArgs[1]);
+  const subcommand = rawArgs[0] === "--home" ? rawArgs.slice(2) : rawArgs[0]?.startsWith("--home=") ? rawArgs.slice(1) : rawArgs;
+  if (subcommand[0] === "job") process.exit(await handleJob(subcommand.slice(1)));
+  if (subcommand[0] === "boot") {
+    await handleBoot(subcommand[1]);
     return;
   }
   const isActionInvocation = (values: Record<string, unknown>) => {

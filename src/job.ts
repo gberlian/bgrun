@@ -5,7 +5,7 @@ import { parseManagedCommand, validateManagedArgv } from './managed-command';
 import { getOtherRegisteredPids } from './platform';
 import { spawnProcess } from './process-spawn';
 import { endGroup, endLeftovers, endOwnProcessGroup, endProcessTree, readProcessTable } from './process-tree';
-import { createServiceGroup, newRunId, outOfMemoryKills, usableGroup } from './service-group';
+import { createServiceGroup, newRunId, outOfMemoryKills } from './service-group';
 import { serviceOwnerId } from './service-owner';
 import { applySettings, cleanEnvironment, stopTimeoutOf, toServiceSettings, type ServiceOptions } from './service-settings';
 import { buildManagedProcessEnv, validateDirectory } from './utils';
@@ -61,7 +61,6 @@ export async function runJob(options: JobOptions, io: { inherit?: boolean; signa
   const env = applySettings({}, toServiceSettings(rest));
   if (memoryLimitMb) env.BGR_MEMORY_LIMIT_MB = String(memoryLimitMb);
   assertLaunchable(env, { opens: env.BGR_ENV_FILE ? [env.BGR_ENV_FILE] : [] });
-  if (memoryLimitMb && !usableGroup()) throw new Error('A memory limit for a job needs Linux and root: run it as root with --user <account>');
   const privateEnv = env.BGR_ENV_FILE ? readPrivateEnvFile(env.BGR_ENV_FILE) : {};
 
   const runId = newRunId();

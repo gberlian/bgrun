@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { runProcess } from './commands/run';
-import { addHistoryEntry, getAllProcesses, getCurrentProcesses, getProcess, type Process } from './db';
+import { addHistoryEntry, getAllProcesses, getCurrentProcesses, getProcess, getProcessHistory, type Process } from './db';
 import { getErrorMessage } from './error-utils';
 import {
   GUARD_STABILITY_WINDOW_MS,
@@ -24,14 +24,15 @@ import { getWatchedProcessName, isInternalProcessName, parseEnvString } from './
 import { stopProcessWatcher } from './watcher';
 import { isBootInstalled } from './boot';
 import { enterArgv } from './launch';
-import { groupOfRun, isMemoryEnforced, outOfMemoryKills, sweepGroups, usableGroup } from './service-group';
+import { groupOfRun, isMemoryEnforced, outOfMemoryKills, processLimitHits, sweepGroups, usableGroup } from './service-group';
 
 export const GUARD_PROCESS_NAME = 'bgr-guard';
 const GUARD_INTERVAL_MS = 2_000;
 const LOG_ROTATION_INTERVAL_MS = 60_000;
 const IDLE_EXIT_MS = 10_000;
+const LIMIT_NOTE_INTERVAL_MS = 60_000;
 
-type GuardState = { restarts: number; nextRestartAt: number; aliveSince: number; memoryHits: number };
+type GuardState = { restarts: number; nextRestartAt: number; aliveSince: number; memoryHits: number; limitNotedAt: number };
 
 export function getGuardStatus(): { running: boolean; pid: number | null } {
   const running = isProcessOperationLocked(GUARD_PROCESS_NAME);
@@ -108,6 +109,7 @@ async function restartService(proc: Process, reason: GuardRestartReason, state: 
   state.nextRestartAt = Date.now() + backoffMs;
   state.aliveSince = 0;
   state.memoryHits = 0;
+  state.limitNotedAt = 0;
   const details = {
     by: GUARD_PROCESS_NAME,
     count: state.restarts,
@@ -134,10 +136,22 @@ async function restartService(proc: Process, reason: GuardRestartReason, state: 
   }
 }
 
+/** At the process limit Linux refuses new processes and the service runs on, so only the history shows it. */
+function noteProcessLimit(proc: Process, env: Record<string, string>, state: GuardState, now: number): void {
+  if (!env.BGR_PROCESS_LIMIT || !env.BGR_RUN_ID || now - state.limitNotedAt < LIMIT_NOTE_INTERVAL_MS) return;
+  const refused = processLimitHits(groupOfRun(env.BGR_RUN_ID));
+  if (!refused) return;
+  state.limitNotedAt = now;
+  const last = getProcessHistory(proc.name).find((entry) => entry.event === 'process_limit' && entry.pid === proc.pid);
+  if (refused > Number(JSON.parse(last?.metadata || '{}').refused ?? 0))
+    addHistoryEntry(proc.name, 'process_limit', proc.pid, { refused, processLimit: Number(env.BGR_PROCESS_LIMIT) });
+}
+
 async function checkService(proc: Process, table: ProcessTable, state: GuardState): Promise<void> {
   const now = Date.now();
   const env = parseEnvString(proc.env);
   const memoryLimitMb = parseMemoryLimitMb(env);
+  noteProcessLimit(proc, env, state, now);
   let reason: GuardRestartReason | null = null;
   let memoryBytes = 0;
   if (!(await isAlive(proc, table))) {
@@ -201,7 +215,7 @@ export async function runGuard(): Promise<void> {
           // PID 0 is an intentional stop.
           if (proc.pid <= 0) states.delete(proc.name);
           if (proc.pid <= 0 || busy.has(proc.name) || isProcessOperationLocked(proc.name)) continue;
-          const state = states.get(proc.name) ?? { restarts: 0, nextRestartAt: 0, aliveSince: 0, memoryHits: 0 };
+          const state = states.get(proc.name) ?? { restarts: 0, nextRestartAt: 0, aliveSince: 0, memoryHits: 0, limitNotedAt: 0 };
           states.set(proc.name, state);
           busy.add(proc.name);
           checkService(proc, table, state)

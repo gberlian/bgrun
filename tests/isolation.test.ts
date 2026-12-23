@@ -56,6 +56,19 @@ unix('umask and the command after a start apply at every start', async () => {
   expect((await b.stop('mask')).status).toBe('stopped');
 });
 
+test.skipIf(process.platform === 'win32' || process.getuid!() === 0)('a limit that cannot be enforced refuses the start and leaves the running service alone', async () => {
+  const { pid } = await b.start({ name: 'plain', argv: ['/bin/sleep', '4210'], cwd: root });
+  const why = process.platform === 'linux' ? 'need root' : 'not supported on macOS';
+  for (const limit of [{ memoryLimitMb: 64 }, { cpuLimit: 1 }, { processLimit: 8 }]) {
+    await expect(b.restart('plain', limit)).rejects.toThrow(why);
+    await expect(b.ensure({ name: 'plain', argv: ['/bin/sleep', '4210'], cwd: root, ...limit })).rejects.toThrow(why);
+    await expect(b.job({ argv: ['/bin/sleep', '0'], cwd: root, ...limit })).rejects.toThrow(why);
+  }
+  if (process.platform === 'darwin') await expect(b.restart('plain', { sandbox: {} })).rejects.toThrow('not supported on macOS');
+  expect(await b.get('plain')).toMatchObject({ status: 'running', pid, memoryLimitMb: null, cpuLimit: null, processLimit: null, sandbox: null });
+  await b.remove('plain');
+});
+
 unix('a repeating job never overlaps itself', async () => {
   await b.start({
     name: 'tick', cwd: root, everySeconds: 1,

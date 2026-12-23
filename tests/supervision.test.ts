@@ -123,12 +123,13 @@ unix("a killed guard leaves services running", async () => {
   await b.stop("steady");
 });
 
-unix("a service above its memory limit restarts with a history entry", async () => {
+unix("the guard restarts a service above BGR_MEMORY_LIMIT, with a history entry", async () => {
   const p = await b.start({
     name: "hungry",
     command: script("hungry", "const keep=require('crypto').randomBytes(250*1024*1024);setInterval(()=>{for(let i=0;i<keep.length;i+=4096)keep[i]++},100)"),
     cwd: root,
-    memoryLimitMb: 150,
+    env: { BGR_MEMORY_LIMIT: "150m" },
+    guard: true,
   });
   expect(p.guarded).toBe(true);
   expect(p.memoryLimitMb).toBe(150);

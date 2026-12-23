@@ -68,6 +68,17 @@ export function usableGroup(): string | null {
   }
 }
 
+export const systemName = () => (({ darwin: 'macOS', win32: 'Windows' }) as Record<string, string>)[process.platform] ?? process.platform;
+
+/** Refuse limits that Linux would not enforce here. */
+export function assertLimits(env: Record<string, string>): void {
+  const memory = Number(env.BGR_MEMORY_LIMIT_MB) > 0;
+  if (!(memory || env.BGR_CPU_LIMIT || env.BGR_PROCESS_LIMIT) || usableGroup()) return;
+  const why = process.platform === 'linux' ? 'need root: run bgrun as root with --user <account>' : `are not supported on ${systemName()}`;
+  const instead = memory ? '. To let the guard restart the service above a size instead, set BGR_MEMORY_LIMIT=500m in its environment' : '';
+  throw new Error(`Memory, CPU and process limits ${why}${instead}`);
+}
+
 export const newRunId = () => randomBytes(6).toString('hex');
 const groupPrefix = () => `s-${serviceOwnerId().slice(0, 8)}-`;
 export const groupOfRun = (runId: string) => join(accountGroup(), `${groupPrefix()}${runId}`);
@@ -78,7 +89,7 @@ export function applyLimits(group: string, env: Record<string, string>): void {
     if (existsSync(path)) writeFileSync(path, value);
     else if (value !== 'max' && file !== 'memory.swap.max') throw new Error(`Linux offers no ${file} for this account`);
   };
-  const memoryMb = env.BGR_MEMORY_RESTART === 'false' ? 0 : parseMemoryLimitMb(env);
+  const memoryMb = env.BGR_MEMORY_RESTART === 'false' && !env.BGR_MEMORY_LIMIT_MB ? 0 : parseMemoryLimitMb(env);
   set('memory.max', memoryMb ? String(Math.floor(memoryMb * 1024 * 1024)) : 'max');
   // Without this a leaking service would fill the swap all services share before it reaches its limit.
   set('memory.swap.max', memoryMb ? '0' : 'max');
@@ -91,7 +102,10 @@ export function applyLimits(group: string, env: Record<string, string>): void {
 
 /** A new group for one start of a service, or null when this process may not make one. */
 export function createServiceGroup(runId: string, env: Record<string, string>): string | null {
-  if (!usableGroup()) return null;
+  if (!usableGroup()) {
+    assertLimits(env);
+    return null;
+  }
   const group = groupOfRun(runId);
   mkdirSync(group);
   try {
@@ -111,14 +125,20 @@ export function groupMembers(group: string): number[] {
   }
 }
 
-/** How often Linux ended a process of this group for lack of memory. */
-export function outOfMemoryKills(group: string): number {
+function countOf(group: string, file: string, event: string): number {
   try {
-    return Number(readFileSync(join(group, 'memory.events'), 'utf8').match(/^oom_kill ([0-9]+)$/m)?.[1] ?? 0);
+    const line = readFileSync(join(group, file), 'utf8').split('\n').find((item) => item.startsWith(`${event} `));
+    return Number(line?.split(' ')[1] ?? 0);
   } catch {
     return 0;
   }
 }
+
+/** How often Linux ended a process of this group for lack of memory. */
+export const outOfMemoryKills = (group: string) => countOf(group, 'memory.events', 'oom_kill');
+
+/** How often Linux refused this group a new process or thread. It ends nothing. */
+export const processLimitHits = (group: string) => countOf(group, 'pids.events', 'max');
 
 export function isMemoryEnforced(pid: number): boolean {
   const group = serviceGroupOf(pid);

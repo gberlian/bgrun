@@ -41,6 +41,11 @@ test.skipIf(process.platform === "win32")("list, logs, start, stop and restart o
   expect(cli("--stop", "web").code).toBe(0);
   expect(cli().out).toMatch(/web +○ stopped/);
   expect(cli("--stop", "missing").code).not.toBe(0);
+  expect(cli("--restart", "web", "--umask", "0077", "--after-start", "echo after >> after.txt").code).toBe(0);
+  expect(readFileSync(join(root, "after.txt"), "utf8")).toBe("after\n");
+  expect(cli("--stop", "web").code).toBe(0);
+  const job = cli("job", "--directory", root, "--", "/bin/sh", "-c", "echo once; exit 5");
+  expect([job.code, job.out]).toEqual([5, "login banner\nonce\n"]);
 
   writeFileSync(
     join(root, "probe.ts"),
@@ -48,15 +53,18 @@ test.skipIf(process.platform === "win32")("list, logs, start, stop and restart o
 const b = createBgrun({ host: "box", home: ${JSON.stringify(home)} });
 const started = await b.start({ name: "web", command: ${JSON.stringify(command)}, cwd: ${JSON.stringify(root)} });
 const listed = await b.list();
+const job = await b.job({ argv: ["/bin/sh", "-c", "exit 3"], cwd: ${JSON.stringify(root)} });
 const restarted = await b.restart("web");
 const logs = await b.logs("web", { lines: 1 });
 const stopped = await b.stop("web");
 const error = await b.stop("missing").catch((e) => e.message);
-console.log(JSON.stringify({ listed: listed.map((p) => p.status), changed: started.pid !== restarted.pid, log: logs.stdout.trim(), stopped: stopped.status, error }));`,
+console.log(JSON.stringify({ job: job.exitCode, saved: listed.map((p) => [p.umask, p.afterStart]), listed: listed.map((p) => p.status), changed: started.pid !== restarted.pid, log: logs.stdout.trim(), stopped: stopped.status, error }));`,
   );
   const probe = run([join(root, "probe.ts")]);
   expect(probe.err).toBe("");
   expect(JSON.parse(probe.out)).toEqual({
+    job: 3,
+    saved: [["0077", "echo after >> after.txt"]],
     listed: ["running"],
     changed: true,
     log: "hello it's here",
