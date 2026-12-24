@@ -165,7 +165,7 @@ unix('the notice about a migrated database stays out of the output of a job', ()
   const legacy = new Database(join(account, '.bgr', 'bgr_v2.sqlite'));
   legacy.exec('CREATE TABLE records(value TEXT)');
   legacy.close();
-  const { BGRUN_HOME: _h, BGRUN_DB: _d, DB_NAME: _n, ...env } = process.env;
+  const { BGRUN_HOME: _h, BGRUN_DB: _d, DB_NAME: _n, BGRUN_DISABLE_LEGACY_MIGRATION: _m, ...env } = process.env;
   const cli = Bun.spawnSync(
     [process.execPath, join(import.meta.dir, '../src/index.ts'), 'job', '--directory', root, '--', '/bin/sh', '-c', 'echo hi'],
     { env: { ...env, HOME: account }, stdout: 'pipe', stderr: 'pipe' },

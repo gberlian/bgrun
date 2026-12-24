@@ -1,0 +1,64 @@
+name: Release
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+  release:
+    needs: [ci]
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing: no token is stored
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Compare the version with npm
+        id: plan
+        run: |
+          npm view bgrun versions --json > "$RUNNER_TEMP/versions.json"
+          node -e '
+            const fs = require("node:fs"), v = require("./package.json").version;
+            const all = [JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/versions.json", "utf8"))].flat();
+            const num = s => s.split("-")[0].split(".").map(Number);
+            const above = (a, b) => { const x = num(a), y = num(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
+            const publish = !all.includes(v), newer = all.find(o => !o.includes("-") && above(o, v));
+            if (publish && newer) { console.log("::error::npm already has " + newer + ", newer than " + v); process.exit(1); }
+            console.log(publish ? "Releasing " + v : "npm already has " + v + ", nothing to release");
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, "publish=" + publish + "\nversion=" + v + "\n");
+          '
+      - name: Install dependencies
+        if: steps.plan.outputs.publish == 'true'
+        run: bun install
+      - name: Publish to npm
+        if: steps.plan.outputs.publish == 'true'
+        run: npm publish --access public
+      - name: Install from npm in an empty folder and start
+        if: steps.plan.outputs.publish == 'true'
+        run: |
+          mkdir "$RUNNER_TEMP/try" && cd "$RUNNER_TEMP/try" && echo '{"private":true}' > package.json
+          for i in $(seq 1 40); do
+            npm install --prefer-online --no-audit --no-fund "bgrun@${{ steps.plan.outputs.version }}" && break
+            [ "$i" = 40 ] && { echo '::error::npm does not serve the new version after 10 minutes'; exit 1; }
+            sleep 15
+          done
+          node_modules/.bin/bgrun --version

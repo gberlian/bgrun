@@ -14,7 +14,7 @@ const tempDir = join(import.meta.dir, "export_api_tmp");
 const historyProcess = "export-history-proc";
 const logProcess = "export-log-proc";
 
-let dbMod: typeof import("../src/db");
+let dbMod: typeof import("../dashboard/lib/runtime");
 let historyRoute: typeof import("../dashboard/app/api/history/route");
 let logsRoute: typeof import("../dashboard/app/api/logs/[name]/route");
 
@@ -40,7 +40,7 @@ beforeAll(async () => {
     throw new Error(`build failed: ${stderr}`);
   }
 
-  dbMod = await import("../src/db");
+  dbMod = await import("../dashboard/lib/runtime");
   historyRoute = await import(
     `../dashboard/app/api/history/route?case=${Date.now()}-${Math.random()}`
   );
