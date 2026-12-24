@@ -50,6 +50,12 @@ Tests for limits and accounts need Linux, root, cron and two throwaway accounts:
 BGRUN_TEST_ACCOUNTS=one,two bun test tests/accounts.test.ts
 ```
 
+## Release
+
+Raise `version` in `package.json` and push to master. When the tests pass on GitHub and npm does not have that version, GitHub publishes it, installs it from npm in an empty folder and starts it. Never publish by hand or store an npm token.
+
+![[../.github/workflows/release.yml]]
+
 ## How it works
 
 ![[how-it-works.md]]
