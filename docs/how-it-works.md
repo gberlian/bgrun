@@ -20,6 +20,12 @@ flowchart LR
 
 ![[../src/service-settings.ts#ServiceOptions]]
 
+## A mistyped command
+
+![[../src/unknown-command.ts#COMMAND_WORDS]]
+
+![[../src/unknown-command.ts#unknownCommand]]
+
 ## What is stored
 
 ![[../src/db.ts#ProcessSchema]]
@@ -111,6 +117,8 @@ What a guarded service inherits:
 ![[../src/process-snapshot.ts#inspectManagedProcessSnapshots]]
 
 ![[../src/platform.ts#processState]]
+
+![[../src/platform.ts#processOutput]]
 
 ![[../src/system-folder.ts#SYSTEM_FOLDER]]
 
