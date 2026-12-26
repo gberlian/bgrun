@@ -1,7 +1,7 @@
 # Changelog
 
 ## 4.3.1
-- Fix: a running service that bgrun 3 recorded without a start time can be stopped and restarted, when its own log files are open in the process. The guard no longer takes it for a crashed service.
+- Fix: a running service that bgrun 3 recorded without a start time can be stopped and restarted, when both default log files, the command, working folder and registration time match. The guard no longer takes it for a crashed service.
 
 ## 4.3.0
 - Fix: services start on macOS (process identity check no longer relies on /proc).

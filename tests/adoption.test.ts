@@ -4,7 +4,7 @@ import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { createBgrun } from '../src/api';
 import { writeBootScript } from '../src/boot';
-import { getProcess, updateProcessOwnership } from '../src/db';
+import { getDb, getProcess, updateProcessOwnership } from '../src/db';
 import { stopGuard } from '../src/guard-service';
 import { getProcessBirthId } from '../src/process-identity';
 import { resolveBgrunRuntime, withBgrunRuntime } from '../src/runtime-context';
@@ -273,14 +273,18 @@ unix('a service that an older version recorded without a start time is recognize
   await b.start({ name, command: 'bun worker.js', cwd: app, detached: true, guard: true });
   await b.stop(name);
   const ownLog = inHome(() => getProcess(name))!.stdout_path;
-  const launch = (log: string) => {
+  const launch = (log: string, stale = false) => {
     const fd = openSync(log, 'a');
+    const err = openSync(inHome(() => getProcess(name))!.stderr_path, 'a');
     const child = Bun.spawn(['bun', 'worker.js'], {
-      cwd: app, env: { ...process.env, BGR_PROCESS_NAME: undefined, BGR_PROCESS_OWNER: undefined }, stdin: 'ignore', stdout: fd, stderr: fd, detached: true,
+      cwd: app, env: { ...process.env, BGR_PROCESS_NAME: undefined, BGR_PROCESS_OWNER: undefined }, stdin: 'ignore', stdout: fd, stderr: err, detached: true,
     });
     closeSync(fd);
+    closeSync(err);
     started.push(child.pid);
-    inHome(() => updateProcessOwnership(name, child.pid, ''));
+    inHome(() => getDb().process.update(getProcess(name)!.id, {
+      pid: child.pid, start_identity: '', timestamp: new Date(stale ? 0 : Date.now()).toISOString(),
+    }));
     return child.pid;
   };
   const failures = async () => (await b.history(name)).filter((entry) => /^guard_restart/.test(entry.event)).length;
@@ -294,6 +298,7 @@ unix('a service that an older version recorded without a start time is recognize
 
   // A restart replaces it once and saves the start time.
   const next = await b.restart(name);
+  await until('old service exited', () => !alive(old));
   expect(alive(old)).toBe(false);
   expect(alive(next.pid!)).toBe(true);
   expect(inHome(() => getProcess(name))!.start_identity).not.toBe('');
@@ -302,6 +307,7 @@ unix('a service that an older version recorded without a start time is recognize
   await b.stop(name);
   const again = launch(ownLog);
   await b.stop(name);
+  await until('second service exited', () => !alive(again));
   expect(alive(again)).toBe(false);
   const crashed = launch(ownLog);
   process.kill(crashed, 'SIGKILL');
@@ -311,6 +317,13 @@ unix('a service that an older version recorded without a start time is recognize
   });
   expect(alive(back)).toBe(true);
   await b.stop(name);
+
+  // Even both matching logs cannot authorize a reused PID.
+  const reused = launch(ownLog, true);
+  await expect(b.stop(name)).rejects.toThrow('Cannot prove ownership');
+  await expect(b.restart(name)).rejects.toThrow('Cannot prove ownership');
+  expect(alive(reused)).toBe(true);
+  process.kill(reused, 'SIGKILL');
 
   // Without that proof bgrun still leaves the process alone.
   const unclear = launch(join(root, 'undated-elsewhere.log'));

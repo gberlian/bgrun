@@ -13,6 +13,7 @@ import {
   findManagedProcessPid,
   getOtherRegisteredPids,
   inspectManagedProcess,
+  legacyBirthId,
   isManagedProcessRunning,
   isProcessRunning,
   terminateProcess,
@@ -325,6 +326,11 @@ export async function runProcess(
       ],
     });
 
+    // Never let a guard turn a live legacy PID into an automatic restart.
+    if (existing && !existing.start_identity && options.force && options.expectedPid === undefined) {
+      const birth = await legacyBirthId(existing);
+      if (birth) existing = { ...existing, start_identity: birth };
+    }
     let observed = existing
       ? await inspectManagedProcess(
           existing.pid,

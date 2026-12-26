@@ -94,9 +94,7 @@ What a guarded service inherits:
 
 ![[../src/platform.ts#proveUnmarkedProcess]]
 
-![[../src/platform.ts#proveByLogs]]
-
-![[../src/platform.ts#isUndatedServiceOurs]]
+![[../src/platform.ts#legacyBirthId]]
 
 ![[../src/db.ts#lastStartedPid]]
 

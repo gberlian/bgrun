@@ -6,6 +6,8 @@
 
 ## One service
 
+![[../../src/guard-service.ts#isAlive]]
+
 ![[../../src/guard-service.ts#checkService]]
 
 ![[../../src/guard-service.ts#noteProcessLimit]]

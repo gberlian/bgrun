@@ -1,7 +1,7 @@
 import { parseEnvString } from './env';
 import { serviceOwnerId } from './service-owner';
 import { basename } from 'node:path';
-import { descendantsOf, endProcessTree, processOutputs, readProcessTable, readServiceMarkers } from './process-tree';
+import { descendantsOf, endProcessTree, processCwd, processOutputs, readProcessTable, readServiceMarkers } from './process-tree';
 import { spawnProcess } from "./process-spawn";
 /**
  * Cross-platform utility functions for BGR
@@ -387,11 +387,6 @@ async function proveUnmarkedProcess(name: string, pid: number): Promise<"own" | 
   // Not saved yet: the caller has just started it.
   if (proc?.pid !== pid) return "own";
   if (lastStartedPid(name) === pid) return "own";
-  return proveByLogs(proc, pid);
-}
-
-/** "other": the process writes to log files of the same name in another folder. */
-function proveByLogs(proc: { stdout_path: string; stderr_path: string }, pid: number): "own" | "other" | "unproved" {
   const real = (path: string) => {
     try {
       return fs.realpathSync(path);
@@ -407,16 +402,37 @@ function proveByLogs(proc: { stdout_path: string; stderr_path: string }, pid: nu
 }
 
 /**
- * bgrun 3 saved no start time. Its log files, open in the process, prove such a service. A PID in the
- * history does not, because the system uses PIDs again.
+ * Only for an explicit stop or replacement under the service lock. Version 3 saved a
+ * registration timestamp but no birth ID. Never infer ownership from a PID, history
+ * or a shared output file. Keep the recovered ID for the final pre-signal check.
  */
-async function isUndatedServiceOurs(name: string, pid: number): Promise<boolean> {
-  if (isWindows()) return false;
-  const { getProcess } = await import('./db');
-  const proc = getProcess(name);
-  if (proc?.pid !== pid) return false;
-  const owner = readServiceMarkers([pid]).get(pid)?.owner;
-  return (!owner || owner === serviceOwnerId()) && proveByLogs(proc, pid) === "own";
+export async function legacyBirthId(proc: import('./db').Process): Promise<string> {
+  const { pid, name, command } = proc;
+  if (isWindows() || pid <= 1 || proc.start_identity || !command || basename(name) !== name) return "";
+  try {
+    const birth = getProcessBirthId(pid);
+    if (!birth) return "";
+    const start = Bun.spawnSync(['ps', '-o', 'lstart=', '-p', String(pid)], {
+      cwd: SYSTEM_FOLDER, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' }, stderr: 'ignore',
+    }).stdout.toString().trim();
+    // ps rounds down to seconds. The v3 launcher registered the child just after spawning it.
+    const age = Date.parse(proc.timestamp) - Date.parse(`${start} UTC`);
+    if (!Number.isFinite(age) || age < 0 || age > 5000) return "";
+    if (!commandLineMatchesExpectedCommand(await getProcessCommandLine(pid), command)) return "";
+    if (processCwd(pid) !== fs.realpathSync(proc.workdir)) return "";
+    const marker = readServiceMarkers([pid]).get(pid);
+    if (marker && (marker.name !== name || (marker.owner && marker.owner !== serviceOwnerId()))) return "";
+    const { getBgrHome } = await import('./paths');
+    const outputs = processOutputs(pid);
+    for (const [file, suffix] of [[proc.stdout_path, 'out'], [proc.stderr_path, 'err']] as const) {
+      if (file !== join(getBgrHome(), `${name}-${suffix}.txt`)) return "";
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.nlink !== 1 || !outputs.includes(fs.realpathSync(file))) return "";
+    }
+    return getProcessBirthId(pid, birth) === birth ? birth : "";
+  } catch {
+    return "";
+  }
 }
 
 export async function inspectManagedProcess(
@@ -456,8 +472,8 @@ async function inspectOnce(
 ): Promise<ManagedProcessInspection> {
   if (!Number.isInteger(pid) || pid <= 0) return "dead";
   const docker = /docker run|docker-compose up|docker compose up/.test(command ?? "");
-  // The start time proves the process. Its command line may change, as in a script that ends with exec.
-  const state = await processState(pid, startIdentity && !docker ? undefined : command);
+  // A command can change after exec. Never mistake a live PID without a birth ID for a crash.
+  const state = await processState(pid, docker ? command : undefined);
   if (state !== "alive") return state;
   if (
     command &&
@@ -467,7 +483,7 @@ async function inspectOnce(
   ) {
     return "alive";
   }
-  if (!startIdentity) return (await isUndatedServiceOurs(processName, pid)) ? "alive" : "unknown";
+  if (!startIdentity) return "unknown";
 
   const currentIdentity = getProcessBirthId(pid, startIdentity);
   if (!currentIdentity) {
@@ -535,9 +551,10 @@ export async function isManagedProcessRunning(
 
   try {
     const environ = fs.readFileSync(`/proc/${pid}/environ`, "utf8");
-    if (environ.includes(`BGR_PROCESS_NAME=${processName}\0`)) return true;
-  } catch {}
-  return (await inspectManagedProcess(pid, processName, "", command)) === "alive";
+    return environ.includes(`BGR_PROCESS_NAME=${processName}\0`);
+  } catch {
+    return false;
+  }
 }
 
 /**

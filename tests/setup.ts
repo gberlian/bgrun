@@ -1,6 +1,10 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-// Tests never use the bgrun home of whoever runs them.
-process.env.BGRUN_HOME ??= mkdtempSync(join(tmpdir(), 'bgrun-tests-'));
+// Even when run from a managed shell, never inherit a live home or database.
+const home = mkdtempSync(join(tmpdir(), 'bgrun-tests-'));
+process.env.BGRUN_HOME = home;
+delete process.env.BGRUN_DB;
+delete process.env.DB_NAME;
+process.on('exit', () => rmSync(home, { recursive: true, force: true, maxRetries: 3 }));

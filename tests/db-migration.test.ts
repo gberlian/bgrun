@@ -1,15 +1,10 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { copyFileSync, existsSync, mkdirSync, rmSync } from "fs";
+import { existsSync, mkdtempSync, rmSync } from "fs";
 import { join } from "path";
 
-const homePath = process.env.USERPROFILE || process.env.HOME || "";
-const bgrDir = join(homePath, ".bgr");
+const bgrDir = mkdtempSync(join(process.env.BGRUN_HOME!, "migration-"));
 const legacyDbPath = join(bgrDir, "bgr_v2.sqlite");
-const backupLegacyDbPath = join(bgrDir, `bgr_v2.backup-${Date.now()}.sqlite`);
-const createdTestDbPaths: string[] = [];
-
-let hadLegacyDb = false;
 
 async function importFreshDbModule(options?: { silenceLogs?: boolean }) {
   const suffix = `${Date.now()}-${Math.random()}`;
@@ -26,24 +21,13 @@ async function importFreshDbModule(options?: { silenceLogs?: boolean }) {
   }
 }
 
-function setFreshTestDbName() {
+function freshTestDbPath() {
   const testDbName = `bgrun-migration-${Date.now()}-${Math.random().toString(16).slice(2)}.sqlite`;
-  const testDbPath = join(bgrDir, testDbName);
-  process.env.BGRUN_DB = testDbName;
-  createdTestDbPaths.push(testDbPath);
-  return testDbPath;
+  return join(bgrDir, testDbName);
 }
 
 beforeEach(() => {
-  rmSync(backupLegacyDbPath, { force: true });
-  mkdirSync(bgrDir, { recursive: true });
-  if (existsSync(legacyDbPath)) {
-    copyFileSync(legacyDbPath, backupLegacyDbPath);
-    hadLegacyDb = true;
-    rmSync(legacyDbPath, { force: true });
-  } else {
-    hadLegacyDb = false;
-  }
+  rmSync(legacyDbPath, { force: true });
   const legacyDb = new Database(legacyDbPath);
   legacyDb.exec(
     `CREATE TABLE IF NOT EXISTS legacy_marker (value TEXT); INSERT INTO legacy_marker (value) VALUES ('legacy');`,
@@ -52,29 +36,15 @@ beforeEach(() => {
 });
 
 afterAll(() => {
-  for (const testDbPath of createdTestDbPaths) {
-    try {
-      rmSync(testDbPath, { force: true });
-    } catch {}
-  }
-  try {
-    rmSync(legacyDbPath, { force: true });
-  } catch {}
-  if (hadLegacyDb && existsSync(backupLegacyDbPath)) {
-    copyFileSync(backupLegacyDbPath, legacyDbPath);
-  }
-  try {
-    rmSync(backupLegacyDbPath, { force: true });
-  } catch {}
   delete process.env.BGRUN_DISABLE_LEGACY_MIGRATION;
 });
 
 describe("legacy DB migration guard", () => {
   test("skips legacy copy when BGRUN_DISABLE_LEGACY_MIGRATION=1", async () => {
-    const testDbPath = setFreshTestDbName();
+    const testDbPath = freshTestDbPath();
     process.env.BGRUN_DISABLE_LEGACY_MIGRATION = "1";
     const rc = await import("../src/runtime-context");
-    const rt = rc.resolveBgrunRuntime({ db: process.env.BGRUN_DB });
+    const rt = rc.resolveBgrunRuntime({ home: bgrDir, db: testDbPath });
     const mod = await importFreshDbModule();
     rc.withBgrunRuntime(rt, () => mod.getDb());
     expect(existsSync(rt.dbPath)).toBe(true);
@@ -89,10 +59,10 @@ describe("legacy DB migration guard", () => {
   });
 
   test("still migrates legacy DB by default", async () => {
-    const testDbPath = setFreshTestDbName();
+    const testDbPath = freshTestDbPath();
     delete process.env.BGRUN_DISABLE_LEGACY_MIGRATION;
     const rc = await import("../src/runtime-context");
-    const rt = rc.resolveBgrunRuntime({ db: process.env.BGRUN_DB });
+    const rt = rc.resolveBgrunRuntime({ home: bgrDir, db: testDbPath });
     const mod = await importFreshDbModule({ silenceLogs: true });
     rc.withBgrunRuntime(rt, () => mod.getDb());
     expect(existsSync(rt.dbPath)).toBe(true);

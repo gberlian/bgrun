@@ -11,6 +11,7 @@ import {
 import {
   getOtherRegisteredPids,
   inspectManagedProcess,
+  legacyBirthId,
   terminateProcess,
 } from "../platform";
 import { endLeftovers } from "../process-tree";
@@ -37,11 +38,12 @@ export function getManagedChildProcesses(parentName: string) {
 
 async function inspectForDestructiveOperation(
   proc: NonNullable<ReturnType<typeof getProcess>>,
+  birth = proc.start_identity,
 ) {
   return inspectManagedProcess(
     proc.pid,
     proc.name,
-    proc.start_identity,
+    birth,
     proc.command,
   );
 }
@@ -61,7 +63,8 @@ export async function deleteProcess(name: string): Promise<void> {
     const proc = getProcess(name);
     if (!proc) throw new Error(`No process found named '${name}'`);
 
-    const inspection = await inspectForDestructiveOperation(proc);
+    const birth = proc.start_identity || await legacyBirthId(proc);
+    const inspection = await inspectForDestructiveOperation(proc, birth);
     if (inspection === "unknown") {
       throw new Error(
         `Cannot prove ownership of PID ${proc.pid} for '${name}'. Refusing to delete a potentially running process.`,
@@ -71,7 +74,7 @@ export async function deleteProcess(name: string): Promise<void> {
       await terminateProcess(
         proc.pid,
         false,
-        proc.start_identity || undefined,
+        birth || undefined,
         stopTimeoutOf(parseEnvString(proc.env)),
       );
     } else {
@@ -174,7 +177,8 @@ export async function stopProcess(
       stoppedChildren++;
     }
 
-    const inspection = await inspectForDestructiveOperation(proc);
+    const birth = proc.start_identity || await legacyBirthId(proc);
+    const inspection = await inspectForDestructiveOperation(proc, birth);
     if (inspection === "dead" || inspection === "mismatch") {
       const env = parseEnvString(proc.env);
       await endLeftovers(
@@ -197,7 +201,7 @@ export async function stopProcess(
     await terminateProcess(
         proc.pid,
         false,
-        proc.start_identity || undefined,
+        birth || undefined,
         stopTimeoutOf(parseEnvString(proc.env)),
       );
     clearKnownOwnership(proc);

@@ -11,9 +11,7 @@ const testDir = join(import.meta.dir, "test_env");
 const appDir = join(testDir, "my-app");
 // We use BGRUN_DB env var to point to a test DB
 const testDbName = "test_bgr.sqlite";
-const homePath = process.env.USERPROFILE || process.env.HOME || "";
-const dbPath = join(homePath, ".bgr", testDbName);
-require("node:fs").mkdirSync(join(homePath, ".bgr"), { recursive: true });
+const dbPath = join(process.env.BGRUN_HOME!, testDbName);
 // Corrected path: Go up one level from `tests` to the project root, then into `src`.
 const scriptPath = join(import.meta.dir, "..", "src", "index.ts");
 
