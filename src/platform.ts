@@ -387,6 +387,11 @@ async function proveUnmarkedProcess(name: string, pid: number): Promise<"own" | 
   // Not saved yet: the caller has just started it.
   if (proc?.pid !== pid) return "own";
   if (lastStartedPid(name) === pid) return "own";
+  return proveByLogs(proc, pid);
+}
+
+/** "other": the process writes to log files of the same name in another folder. */
+function proveByLogs(proc: { stdout_path: string; stderr_path: string }, pid: number): "own" | "other" | "unproved" {
   const real = (path: string) => {
     try {
       return fs.realpathSync(path);
@@ -399,6 +404,19 @@ async function proveUnmarkedProcess(name: string, pid: number): Promise<"own" | 
   if (outputs.some((path) => logs.includes(path))) return "own";
   const names = new Set(logs.map((path) => basename(path)));
   return outputs.some((path) => names.has(basename(path))) ? "other" : "unproved";
+}
+
+/**
+ * bgrun 3 saved no start time. Its log files, open in the process, prove such a service. A PID in the
+ * history does not, because the system uses PIDs again.
+ */
+async function isUndatedServiceOurs(name: string, pid: number): Promise<boolean> {
+  if (isWindows()) return false;
+  const { getProcess } = await import('./db');
+  const proc = getProcess(name);
+  if (proc?.pid !== pid) return false;
+  const owner = readServiceMarkers([pid]).get(pid)?.owner;
+  return (!owner || owner === serviceOwnerId()) && proveByLogs(proc, pid) === "own";
 }
 
 export async function inspectManagedProcess(
@@ -449,7 +467,7 @@ async function inspectOnce(
   ) {
     return "alive";
   }
-  if (!startIdentity) return "unknown";
+  if (!startIdentity) return (await isUndatedServiceOurs(processName, pid)) ? "alive" : "unknown";
 
   const currentIdentity = getProcessBirthId(pid, startIdentity);
   if (!currentIdentity) {
@@ -517,10 +535,9 @@ export async function isManagedProcessRunning(
 
   try {
     const environ = fs.readFileSync(`/proc/${pid}/environ`, "utf8");
-    return environ.includes(`BGR_PROCESS_NAME=${processName}\0`);
-  } catch {
-    return false;
-  }
+    if (environ.includes(`BGR_PROCESS_NAME=${processName}\0`)) return true;
+  } catch {}
+  return (await inspectManagedProcess(pid, processName, "", command)) === "alive";
 }
 
 /**

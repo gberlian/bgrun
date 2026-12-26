@@ -1,5 +1,8 @@
 # Changelog
 
+## 4.3.1
+- Fix: a running service that bgrun 3 recorded without a start time can be stopped and restarted, when its own log files are open in the process. The guard no longer takes it for a crashed service.
+
 ## 4.3.0
 - Fix: services start on macOS (process identity check no longer relies on /proc).
 - Recovered from npm 4.1.3 and 4.2.0: host memory, managed commands, resource snapshots, port discovery.

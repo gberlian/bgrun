@@ -268,6 +268,60 @@ unix('a process without a home marker is stopped only with proof that this home 
   for (const pid of [sibling, unclear, orphan]) process.kill(pid, 'SIGKILL');
 });
 
+unix('a service that an older version recorded without a start time is recognized by its log files', async () => {
+  const name = 'undated';
+  await b.start({ name, command: 'bun worker.js', cwd: app, detached: true, guard: true });
+  await b.stop(name);
+  const ownLog = inHome(() => getProcess(name))!.stdout_path;
+  const launch = (log: string) => {
+    const fd = openSync(log, 'a');
+    const child = Bun.spawn(['bun', 'worker.js'], {
+      cwd: app, env: { ...process.env, BGR_PROCESS_NAME: undefined, BGR_PROCESS_OWNER: undefined }, stdin: 'ignore', stdout: fd, stderr: fd, detached: true,
+    });
+    closeSync(fd);
+    started.push(child.pid);
+    inHome(() => updateProcessOwnership(name, child.pid, ''));
+    return child.pid;
+  };
+  const failures = async () => (await b.history(name)).filter((entry) => /^guard_restart/.test(entry.event)).length;
+
+  // The guard sees a healthy service, not a crash.
+  const old = launch(ownLog);
+  await Bun.sleep(5_000);
+  expect(alive(old)).toBe(true);
+  expect(inHome(() => getProcess(name))!.pid).toBe(old);
+  expect(await failures()).toBe(0);
+
+  // A restart replaces it once and saves the start time.
+  const next = await b.restart(name);
+  expect(alive(old)).toBe(false);
+  expect(alive(next.pid!)).toBe(true);
+  expect(inHome(() => getProcess(name))!.start_identity).not.toBe('');
+
+  // Stop works too, and a crash is still noticed.
+  await b.stop(name);
+  const again = launch(ownLog);
+  await b.stop(name);
+  expect(alive(again)).toBe(false);
+  const crashed = launch(ownLog);
+  process.kill(crashed, 'SIGKILL');
+  const back = await until('the guard to restart it', () => {
+    const pid = inHome(() => getProcess(name))!.pid;
+    return pid > 0 && pid !== crashed && pid;
+  });
+  expect(alive(back)).toBe(true);
+  await b.stop(name);
+
+  // Without that proof bgrun still leaves the process alone.
+  const unclear = launch(join(root, 'undated-elsewhere.log'));
+  await expect(b.stop(name)).rejects.toThrow('Cannot prove ownership');
+  await expect(b.restart(name)).rejects.toThrow('Cannot prove ownership');
+  await Bun.sleep(3_000);
+  expect(alive(unclear)).toBe(true);
+  process.kill(unclear, 'SIGKILL');
+  inHome(() => updateProcessOwnership(name, 0, ''));
+});
+
 unix('a service can be restarted right after it was killed', async () => {
   const first = await b.start({ name: 'killed', command: 'bun worker.js', cwd: app, detached: true });
   await b.get('killed');
