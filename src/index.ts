@@ -56,6 +56,8 @@ import chalk from "chalk";
 import { join } from "path";
 import { sleep } from "bun";
 import { getProcessBirthId } from "./process-identity";
+import { parseManagedCommand } from "./managed-command";
+import { unknownCommand } from "./unknown-command";
 import { bootStatus, installBoot, removeBoot } from "./boot";
 import { forwardCommand } from "./forward";
 import { runJob } from "./job";
@@ -539,6 +541,8 @@ async function run() {
   const delimiterIndex = rawArgs.lastIndexOf("--");
   if (delimiterIndex !== -1 && delimiterIndex < rawArgs.length - 1) {
     const preArgs = rawArgs.slice(0, delimiterIndex);
+    if (subcommand[0] && !subcommand[0].startsWith("-"))
+      error(`Unknown command '${subcommand[0]}'. Nothing was started. To name a service: bgrun --name ${subcommand[0]} -- <command>`);
     let commandArgs = rawArgs.slice(delimiterIndex + 1);
 
     // Parse CLI options that may appear after the command (common pattern: -- "cmd" --option value)
@@ -677,8 +681,10 @@ async function run() {
     !values.command &&
     !isActionInvocation(values as Record<string, unknown>)
   ) {
-    const implicitCommand = joinCommandArgs(positionals);
     const directory = (values.directory as string | undefined) || process.cwd();
+    const refusal = unknownCommand(positionals, directory);
+    if (refusal) error(refusal);
+    const implicitCommand = joinCommandArgs(positionals);
     const autoName =
       (values.name as string | undefined) ||
       generateCommandBasedProcessName(implicitCommand);
@@ -1194,6 +1200,10 @@ async function run() {
     // Check if this looks like a command instead of a process name
     // A command typically has spaces (multiple words)
     const looksLikeCommand = name.includes(" ") && !getProcess(name);
+    if (looksLikeCommand && !values.command && !isActionInvocation(values as Record<string, unknown>)) {
+      const refusal = unknownCommand(parseManagedCommand(name), (values.directory as string | undefined) || process.cwd());
+      if (refusal) error(refusal);
+    }
 
     if (!values.command && !values.directory) {
       if (

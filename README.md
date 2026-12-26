@@ -137,6 +137,8 @@ Anonymous managed start:
 bgrun -- bun run server.ts
 ```
 
+Without `--`, bgrun starts the words only when the first one is a program and not a word such as `stop`, `logs` or `status`. A typo such as `bgrun bot status` starts nothing.
+
 `--command` takes one program and its arguments. For `;`, `|` or `>`, start a shell:
 
 ```bash

@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.3.2
+- Fix: a mistyped or unknown command, such as `bgrun bot status` or `bgrun stop api`, is refused with a hint. Before, bgrun tried to start it as a service and left empty log files.
+- Fix: on macOS with Bun 1.2, the guard brought back only one of several guarded services that had ended together, such as after a reboot.
+- Fix: the boot entry still works after an upgrade of Bun removed the version that installed it.
+
 ## 4.3.1
 - Fix: a running service that bgrun 3 recorded without a start time can be stopped and restarted, when both default log files, the command, working folder and registration time match. The guard no longer takes it for a crashed service.
 

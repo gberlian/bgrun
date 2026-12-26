@@ -15,6 +15,10 @@ import { SYSTEM_FOLDER } from "./system-folder";
 import { getProcessBirthId } from "./process-identity";
 
 async function processOutput(argv: string[]): Promise<string> {
+  // Bun 1.2 can lose the end of an asynchronous child while another check runs one synchronously. The
+  // guard then waited forever and brought back only one of several services. ps answers in milliseconds.
+  if (argv[0] === "ps")
+    return Bun.spawnSync(argv, { cwd: SYSTEM_FOLDER, stdin: "ignore", stdout: "pipe", stderr: "ignore" }).stdout.toString();
   const proc = await spawnProcess(argv, {
     cwd: SYSTEM_FOLDER,
     stdin: "ignore",

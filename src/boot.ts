@@ -65,7 +65,7 @@ function assertSupported(): void {
 const BY_ROOT = "# started by a line in root's crontab";
 
 function bootScript(byRoot: boolean): string {
-  const argv = getInternalCliArgv(['--_ensure-guard']).map(shellQuote).join(' ');
+  const [bun, ...argv] = getInternalCliArgv(['--_ensure-guard']).map(shellQuote);
   return [
     '#!/bin/sh',
     ...(byRoot ? [BY_ROOT] : []),
@@ -76,7 +76,9 @@ function bootScript(byRoot: boolean): string {
     `pid=$(sed -n 's/.*"pid":\\([0-9]*\\).*/\\1/p' ${shellQuote(getProcessLockPath('bgr-guard'))} 2>/dev/null)`,
     'if [ -n "$pid" ] && ps -ww -o command= -p "$pid" 2>/dev/null | grep -qF -- "--_guard $BGRUN_HOME"; then exit 0; fi',
     'cd "$BGRUN_HOME" || exit 1',
-    `exec ${argv} >> "$BGRUN_HOME/boot.log" 2>&1`,
+    // An upgrade of Bun can remove the folder of the version that wrote this script.
+    `bun=${bun}; [ -x "$bun" ] || bun=bun`,
+    `exec "$bun" ${argv.join(' ')} >> "$BGRUN_HOME/boot.log" 2>&1`,
     '',
   ].join('\n');
 }
