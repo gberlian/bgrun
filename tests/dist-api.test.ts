@@ -79,13 +79,15 @@ describe("dist/api.js compatibility", () => {
   });
 
   test("preserves core utility behavior", async () => {
+    // The two probes run one after the other: 5 minutes and 15 seconds stays 5 minutes for both.
+    const startedAt = new Date(Date.now() - 315_000).toISOString();
     const srcValue = await runModuleProbe(
       "./src/api.ts",
-      '({ env: mod.parseEnvString("PORT=3000,DEBUG=true"), runtime: mod.calculateRuntime("2026-03-29T00:00:00.000Z"), isWindows: mod.isWindows() })',
+      `({ env: mod.parseEnvString("PORT=3000,DEBUG=true"), runtime: mod.calculateRuntime("${startedAt}"), isWindows: mod.isWindows() })`,
     );
     const distValue = await runModuleProbe(
       "./dist/api.js",
-      '({ env: mod.parseEnvString("PORT=3000,DEBUG=true"), runtime: mod.calculateRuntime("2026-03-29T00:00:00.000Z"), isWindows: mod.isWindows() })',
+      `({ env: mod.parseEnvString("PORT=3000,DEBUG=true"), runtime: mod.calculateRuntime("${startedAt}"), isWindows: mod.isWindows() })`,
     );
     expect(distValue).toEqual(srcValue);
   });
