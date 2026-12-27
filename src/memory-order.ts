@@ -3,11 +3,12 @@ import { basename } from 'node:path';
 import { sandboxPids, type ProcessTable } from './process-tree';
 import { groupMembers } from './service-group';
 
-// Linux ends the program with the highest score first, and among equal scores the largest. A main program has 0.
+// Linux ends the program with the most memory first, where every 10 points count as 1% more of the limit, or of the
+// whole machine when that runs short. A main program has 0, so only one much larger than the others can end first.
 // Scores are only raised, which needs no root.
-const STARTED_BY_MAIN = 100;
+const STARTED_BY_MAIN = 300;
 /** Also the score of a one-time job. */
-export const ENDED_FIRST = 300;
+export const ENDED_FIRST = 600;
 
 export type SeenProgram = { program: string; memoryMb: number };
 

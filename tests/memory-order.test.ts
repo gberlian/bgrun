@@ -8,10 +8,10 @@ import { toServiceSettings } from '../src/service-settings';
 const table = (parents: Record<number, number>): ProcessTable =>
   new Map(Object.entries(parents).map(([pid, ppid]) => [Number(pid), { pid: Number(pid), ppid, pgid: 10, rssBytes: 0, zombie: false }]));
 
-test('the main program ends last, and what its programs started ends first', () => {
+test('the main program is protected most, and what its programs started least', () => {
   // 10 main, 11 its child, 12 started by 11, 13 detached from its parent, 14 started by 13, 99 another service
   const rows = table({ 10: 1, 11: 10, 12: 11, 13: 1, 14: 13, 99: 1 });
-  expect([...programScores(rows, new Set([10]), [10, 11, 12, 13, 14])]).toEqual([[11, 100], [12, 300], [13, 100], [14, 300]]);
+  expect([...programScores(rows, new Set([10]), [10, 11, 12, 13, 14])]).toEqual([[11, 300], [12, 600], [13, 300], [14, 600]]);
 });
 
 test('only a guarded service without a memory limit gets a warning, on Linux', () => {

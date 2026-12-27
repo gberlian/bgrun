@@ -94,6 +94,24 @@ rootTest('only the program that ran out of memory ends; the service keeps its pr
   await one!.remove('heavy');
 });
 
+rootTest('in isolation, too, only the program that ran out of memory ends, and the main program is protected', async () => {
+  const leak = 'const k=[];setInterval(()=>k.push(Buffer.alloc(8<<20,1)),100)';
+  const { pid } = await one!.start({
+    name: 'boxed', cwd: '/', argv: ['/bin/sh', '-c', `/bin/sleep 4332 & ${process.execPath} -e "${leak}"; wait`],
+    memoryLimitMb: 150, swapLimitMb: 16, outOfMemoryEnds: 'program', sandbox: {},
+  });
+  await until('the ended program in the history', async () =>
+    (await one!.history('boxed')).find((item) => item.event === 'program_out_of_memory' && item.pid === pid));
+  expect(await one!.get('boxed')).toMatchObject({ pid, status: 'running' });
+  const read = (member: number, file: string) => readFileSync(`/proc/${member}/${file}`, 'utf8').trim();
+  const scores = await until('the order of the programs', () => {
+    const rows = groupMembers(groupOfPid(pid!)!).map((member) => `${read(member, 'comm')} ${read(member, 'oom_score_adj')}`).sort();
+    return rows.includes('sleep 300') ? rows : null;
+  });
+  expect(scores).toEqual(['bwrap 0', 'bwrap 0', 'sh 0', 'sleep 300']);
+  await one!.remove('boxed');
+});
+
 rootTest('a service of an ordinary account gives one command its own memory limit', async () => {
   const cli = `${process.execPath} ${import.meta.dir}/../src/index.ts`;
   const { pid } = await one!.start({

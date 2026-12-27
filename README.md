@@ -843,7 +843,7 @@ bgrun refuses to start a service when it cannot apply one of these. On macOS it 
 
 To remove a saved option, pass `null` for its SDK field to `restart`.
 
-With `--out-of-memory-ends program` the guard also sets the order in which Linux ends programs, for the service limit and for a shortage of the whole machine: commands started by the service's programs first, then those programs, the main program last. A new program gets its place within about 2 seconds.
+With `--out-of-memory-ends program` the guard also sets which programs Linux prefers to end, at the service limit and when the whole machine runs short: first commands started by the service's programs, then those programs, then the main program. Size still counts: a main program that uses far more memory than the others can end first, and the guard then starts the service again. A new program gets its place within about 2 seconds.
 
 On Linux the list marks a guarded service that has no memory limit with `! no memory limit`; `--json` and the SDK have it in `warnings`.
 
