@@ -1,5 +1,8 @@
 # Changelog
 
+## 4.4.1
+- Fix: the refusal of `--memory-limit` on macOS and without root, and the README, name the places where the guard's restart size can be set: `[bgr] memory_limit` in `.config.toml` or `BGR_MEMORY_LIMIT` in the SDK's `env`. A shell variable or `--env-file` never set it.
+
 ## 4.4.0
 - `--out-of-memory-ends program` (`outOfMemoryEnds`): at the memory limit only the program that ran out ends, and the service keeps running. `--history` records it as `program_out_of_memory`. The default stays: the whole service ends and starts again.
 - `--swap-limit` (`swapLimitMb`): swap for a service. Without it, a service with a memory limit still gets none.

@@ -768,7 +768,7 @@ One guard process per bgrun home checks all guarded services every 2 seconds.
 | Crash | Restarts it; repeated crashes wait 1 s, 2 s, 4 s … up to 5 minutes. Two stable minutes reset the delay |
 | Memory at `--memory-limit` | Starts it again after Linux ended it, and records `memory` in `--history` |
 | Memory at `--memory-limit` with `--out-of-memory-ends program` | Leaves the service running and records the ended program in `--history` |
-| Memory above `BGR_MEMORY_LIMIT` in its environment, such as `500m` | Restarts it after three high readings, 2 seconds apart; works without root and on macOS |
+| Memory above `memory_limit = "500m"` under `[bgr]` in `.config.toml`, or `BGR_MEMORY_LIMIT: "500m"` in the SDK's `env` | Restarts it after three high readings, 2 seconds apart; works without root and on macOS. A shell variable or `--env-file` does not set this size |
 | `bgrun --stop` | Leaves it stopped, also after a reboot |
 | The guard itself dies | Services keep running; the [boot entry](#start-at-boot) starts the guard again within a minute |
 

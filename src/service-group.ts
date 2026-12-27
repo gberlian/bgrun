@@ -76,7 +76,7 @@ export function assertLimits(env: Record<string, string>): void {
   const asked = memory || env.BGR_CPU_LIMIT || env.BGR_PROCESS_LIMIT || env.BGR_SWAP_LIMIT_MB || env.BGR_OUT_OF_MEMORY_ENDS;
   if (!asked || usableGroup()) return;
   const why = process.platform === 'linux' ? 'need root: run bgrun as root with --user <account>' : `are not supported on ${systemName()}`;
-  const instead = memory ? '. To let the guard restart the service above a size instead, set BGR_MEMORY_LIMIT=500m in its environment' : '';
+  const instead = memory ? '. To let the guard restart a guarded service above a size instead, set memory_limit = "500m" under [bgr] in its .config.toml, or BGR_MEMORY_LIMIT in the env option of the SDK' : '';
   throw new Error(`Memory, CPU and process limits ${why}${instead}`);
 }
 

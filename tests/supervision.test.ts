@@ -148,6 +148,25 @@ unix("the guard restarts a service above BGR_MEMORY_LIMIT, with a history entry"
   await b.stop("hungry");
 });
 
+unix("the guard's restart size comes from .config.toml, not from the shell or an env file", async () => {
+  const start = (name: string, files: Record<string, string>, args: string[], env: Record<string, string> = {}) => {
+    const cwd = mkdtempSync(join(root, `${name}-`));
+    writeFileSync(join(cwd, "app.js"), IDLE);
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(cwd, file), text, { mode: 0o600 });
+    return Bun.spawnSync(
+      ["bun", join(import.meta.dir, "../src/index.ts"), "--name", name, "--directory", cwd, "--command", "bun app.js", ...args.map((a) => a.replace("CWD", cwd))],
+      { cwd, env: { ...process.env, BGRUN_HOME: home, BGRUN_DB: db, ...env } },
+    );
+  };
+  expect(start("size-toml", { ".config.toml": '[bgr]\nmemory_limit = "500m"\n' }, []).exitCode).toBe(0);
+  expect(start("size-shell", {}, [], { BGR_MEMORY_LIMIT: "500m" }).exitCode).toBe(0);
+  expect(start("size-file", { "app.env": "BGR_MEMORY_LIMIT=500m\n" }, ["--env-file", "CWD/app.env"]).exitCode).toBe(0);
+  expect((await b.get("size-toml"))!.memoryLimitMb).toBe(500);
+  expect((await b.get("size-shell"))!.memoryLimitMb).toBeNull();
+  expect((await b.get("size-file"))!.memoryLimitMb).toBeNull();
+  for (const name of ["size-toml", "size-shell", "size-file"]) await b.stop(name);
+});
+
 unix("a private env file reaches the service at every start and is shown nowhere", async () => {
   const secret = "s3cret-value-4711";
   const envFile = join(root, "app.env");

@@ -64,6 +64,7 @@ test.skipIf(process.platform === 'win32' || process.getuid!() === 0)('a limit th
     await expect(b.ensure({ name: 'plain', argv: ['/bin/sleep', '4210'], cwd: root, ...limit })).rejects.toThrow(why);
     await expect(b.job({ argv: ['/bin/sleep', '0'], cwd: root, ...limit })).rejects.toThrow(why);
   }
+  await expect(b.restart('plain', { memoryLimitMb: 64 })).rejects.toThrow('set memory_limit = "500m" under [bgr] in its .config.toml, or BGR_MEMORY_LIMIT in the env option of the SDK');
   if (process.platform === 'darwin') await expect(b.restart('plain', { sandbox: {} })).rejects.toThrow('not supported on macOS');
   expect(await b.get('plain')).toMatchObject({ status: 'running', pid, memoryLimitMb: null, cpuLimit: null, processLimit: null, sandbox: null });
   await b.remove('plain');
