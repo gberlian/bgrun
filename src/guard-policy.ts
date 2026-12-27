@@ -30,6 +30,12 @@ export function parseMemoryLimitMb(env: Record<string, string>): number {
   }
 }
 
+/** What the owner of a service should know before an outage shows it. */
+export function serviceWarnings(env: Record<string, string>): string[] {
+  const unlimited = process.platform === 'linux' && env.BGR_KEEP_ALIVE === 'true' && !parseMemoryLimitMb(env);
+  return unlimited ? ['no memory limit'] : [];
+}
+
 /** Wait after the nth restart in a row: 1 s, 2 s, 4 s, ... up to 5 minutes. */
 export function getGuardBackoffMs(restartCount: number): number {
   if (restartCount <= 0) return 0;

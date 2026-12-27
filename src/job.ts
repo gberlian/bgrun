@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { readPrivateEnvFile } from './env-file';
 import { assertLaunchable, serviceArgv } from './launch';
+import { ENDED_FIRST } from './memory-order';
 import { parseManagedCommand, validateManagedArgv } from './managed-command';
 import { getOtherRegisteredPids } from './platform';
 import { spawnProcess } from './process-spawn';
@@ -44,6 +45,7 @@ export interface JobResult {
   /** 124 after the time limit, as with the timeout command. */
   exitCode: number;
   timedOut: boolean;
+  /** Linux ended the job, or with outOfMemoryEnds: 'program' one of its programs, for lack of memory. */
   outOfMemory: boolean;
   /** The last 1 MB. */
   stdout: string;
@@ -59,6 +61,7 @@ export async function runJob(options: JobOptions, io: { inherit?: boolean; signa
   if (limit != null && !(limit > 0)) throw new Error('runTimeoutSeconds must be above 0');
   const { memoryLimitMb, runTimeoutSeconds: _, ...rest } = options;
   const env = applySettings({}, toServiceSettings(rest));
+  delete env.BGR_KEEP_ALIVE;
   if (memoryLimitMb) env.BGR_MEMORY_LIMIT_MB = String(memoryLimitMb);
   assertLaunchable(env, { opens: env.BGR_ENV_FILE ? [env.BGR_ENV_FILE] : [] });
   const privateEnv = env.BGR_ENV_FILE ? readPrivateEnvFile(env.BGR_ENV_FILE) : {};
@@ -71,7 +74,7 @@ export async function runJob(options: JobOptions, io: { inherit?: boolean; signa
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pid = 0;
   try {
-    const child = await spawnProcess(serviceArgv(argv, { env, directory, group }), {
+    const child = await spawnProcess(serviceArgv(argv, { env, directory, group, score: ENDED_FIRST }), {
       cwd: directory,
       env: buildManagedProcessEnv(
         cleanEnvironment(),

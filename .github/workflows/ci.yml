@@ -22,3 +22,37 @@ jobs:
 
       - name: Run tests
         run: bun test
+
+  limits:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install
+
+      - name: Prepare root, cron, isolation and two accounts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap cron
+          sudo systemctl start cron
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo useradd -m -s /bin/bash bgtest1
+          sudo useradd -m -s /bin/bash bgtest2
+          sudo install -m 755 "$(readlink -f "$(command -v bun)")" /usr/local/bin/bun
+          sudo cp -a . /opt/bgrun-test
+          sudo chown -R root:root /opt/bgrun-test
+          sudo chmod -R go-w,a+rX /opt/bgrun-test
+
+      - name: Run the tests of limits and accounts as root
+        run: |
+          cd /opt/bgrun-test
+          sudo env -i HOME=/root PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin BGRUN_TEST_ACCOUNTS=bgtest1,bgtest2 \
+            bun test tests/accounts.test.ts 2>&1 | tee "$RUNNER_TEMP/limits.log"
+          test "${PIPESTATUS[0]}" = 0
+          grep -qE '^ *0 fail' "$RUNNER_TEMP/limits.log"
+          ! grep -qE '^ *[1-9][0-9]* skip' "$RUNNER_TEMP/limits.log"

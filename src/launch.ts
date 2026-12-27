@@ -7,7 +7,8 @@ import { assertLimits, systemName } from './service-group';
 
 const AFTER_START_LIMIT_MS = 60_000;
 
-export type LaunchContext = { env: Record<string, string>; directory: string; group: string | null };
+/** score: how early Linux ends it when memory runs out; 0 for a service. */
+export type LaunchContext = { env: Record<string, string>; directory: string; group: string | null; score?: number };
 
 const list = (value: string | undefined) => (value ? value.split(':') : []);
 const inside = (path: string, folder: string) => path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
@@ -106,16 +107,18 @@ function repeatArgv(argv: string[], env: Record<string, string>): string[] {
 }
 
 /** What is really executed: enter the group, set umask, isolate, repeat. exec keeps the PID of the service. */
-export function serviceArgv(argv: string[], { env, directory, group }: LaunchContext): string[] {
+export function serviceArgv(argv: string[], { env, directory, group, score }: LaunchContext): string[] {
   let result = env.BGR_EVERY_S ? repeatArgv(argv, env) : argv;
   if (env.BGR_READ_ONLY === 'true') result = [...sandboxArgv(env, directory), ...result];
   if (!group && !env.BGR_UMASK) return result;
-  return enterArgv(result, group, env.BGR_UMASK);
+  return enterArgv(result, group, env.BGR_UMASK, score);
 }
 
-export function enterArgv(argv: string[], group: string | null, umask = ''): string[] {
-  const enter = '[ -z "$1" ] || echo 0 > "$1/cgroup.procs" || exit 126; [ -z "$2" ] || umask "$2" || exit 126; shift 2; exec "$@"';
-  return ['/bin/sh', '-c', enter, 'sh', group ?? '', umask, ...argv];
+export function enterArgv(argv: string[], group: string | null, umask = '', score = 0): string[] {
+  // The score is inherited: a service started from a command that is to end first must not end first itself.
+  const enter = '[ -z "$1" ] || echo 0 > "$1/cgroup.procs" || exit 126; [ -z "$2" ] || umask "$2" || exit 126; ' +
+    's=/proc/self/oom_score_adj; [ ! -w $s ] || echo "$3" 2>/dev/null > $s || :; shift 3; exec "$@"';
+  return ['/bin/sh', '-c', enter, 'sh', group ?? '', umask, String(score), ...argv];
 }
 
 /** Runs in the same group and isolation as the service. A failure goes to the history; the service stays up. */

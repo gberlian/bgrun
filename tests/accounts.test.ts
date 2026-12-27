@@ -60,6 +60,56 @@ rootTest('Linux enforces the limits, and running out of memory touches only that
   expect((await one!.get('calm'))!.pid).toBe(calm.pid);
 });
 
+rootTest('only the program that ran out of memory ends; the service keeps its process, also after a restart by the guard', async () => {
+  const definition = { name: 'heavy', cwd: '/', argv: ['/bin/sh', '-c', '/bin/sleep 4330 & bun /tmp/bgrun-test-leak.js; wait'] };
+  const first = await one!.start({ ...definition, memoryLimitMb: 150, swapLimitMb: 16, outOfMemoryEnds: 'program' });
+  expect(first).toMatchObject({ guarded: true, memoryLimitBy: 'linux', swapLimitMb: 16, outOfMemoryEnds: 'program', warnings: [] });
+  let pid = first.pid!;
+  for (const round of [1, 2]) {
+    const row = await until('the ended program in the history', async () =>
+      (await one!.history('heavy')).find((item) => item.event === 'program_out_of_memory' && item.pid === pid));
+    expect([round, row.details.ended, row.details.memoryLimitMb]).toEqual([round, 1, 150]);
+    expect((await one!.get('heavy'))!.pid).toBe(pid);
+    const group = groupOfPid(pid)!;
+    expect(readFileSync(`${group}/memory.swap.max`, 'utf8').trim()).toBe(String(16 << 20));
+    const others = groupMembers(group).filter((member) => member !== pid);
+    expect(others).toHaveLength(1);
+    const score = (member: number) => Number(readFileSync(`/proc/${member}/oom_score_adj`, 'utf8'));
+    expect(score(others[0]!)).toBeGreaterThan(score(pid));
+    if (round === 2) break;
+    process.kill(pid, 'SIGKILL');
+    const before = pid;
+    pid = await until('heavy again', async () => {
+      const now = (await one!.get('heavy'))?.pid;
+      return now && now !== before ? now : null;
+    });
+    const restart = await until('the restart in the history', async () => (await one!.history('heavy')).find((item) => item.event === 'guard_restart'));
+    expect(restart.details.reason).toBe('crash');
+  }
+  // The choice changes on the running service.
+  const changed = await one!.ensure({ ...definition, swapLimitMb: null, outOfMemoryEnds: 'service' });
+  expect(changed).toMatchObject({ pid, swapLimitMb: null, outOfMemoryEnds: 'service' });
+  const read = (file: string) => readFileSync(`${groupOfPid(pid)}/${file}`, 'utf8').trim();
+  expect([read('memory.oom.group'), read('memory.swap.max'), read('memory.max')]).toEqual(['1', '0', String(150 << 20)]);
+  await one!.remove('heavy');
+});
+
+rootTest('a service of an ordinary account gives one command its own memory limit', async () => {
+  const cli = `${process.execPath} ${import.meta.dir}/../src/index.ts`;
+  const { pid } = await one!.start({
+    name: 'caller', cwd: '/', guard: true,
+    argv: ['/bin/sh', '-c', `${cli} job --memory-limit 96m -- ${process.execPath} /tmp/bgrun-test-leak.js; echo command ended with $?; exec /bin/sleep 4331`],
+  });
+  const logs = await until('the end of the command', async () => {
+    const { stdout, stderr } = await one!.logs('caller');
+    return stdout.includes('command ended') ? stdout + stderr : null;
+  });
+  expect(logs).toContain('command ended with 137');
+  expect(logs).toContain('ended: out of memory');
+  expect(await one!.get('caller')).toMatchObject({ pid, status: 'running', warnings: ['no memory limit'] });
+  await one!.remove('caller');
+});
+
 const SIEGE = `D=$1; S=$2; G=/sys/fs/cgroup/bgrun
 {
   touch /etc/bgrun-siege && echo wrote /etc

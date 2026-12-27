@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { getProcessHistory, updateProcessEnv } from "./db";
 import { adoptProcess, releaseProcess, type AdoptOptions } from "./adoption";
 import { bootStatus, installBoot, removeBoot, type BootStatus } from "./boot";
-import { parseMemoryLimitMb } from "./guard-policy";
+import { parseMemoryLimitMb, serviceWarnings } from "./guard-policy";
 import { getGuardStatus, renewGuard } from "./guard-service";
 import { createAccountsClient } from "./accounts";
 import { runJob, type JobOptions, type JobResult } from "./job";
@@ -123,6 +123,8 @@ export interface ManagedProcess {
   /** Taken over while running, and not yet restarted by bgrun. */
   adopted: boolean;
   memoryLimitMb: number | null;
+  swapLimitMb: number | null;
+  outOfMemoryEnds: "service" | "program";
   stopTimeoutMs: number;
   envFile: string | null;
   cpuLimit: number | null;
@@ -134,6 +136,8 @@ export interface ManagedProcess {
   runTimeoutSeconds: number | null;
   /** linux: a hard limit. guard: measured every 2 s, then restarted. */
   memoryLimitBy: "linux" | "guard" | null;
+  /** Such as "no memory limit" for a guarded service on Linux. */
+  warnings: string[];
 }
 
 export interface HistoryEntry {
@@ -247,6 +251,9 @@ class BgrunClient implements Bgrun {
         guarded: env.BGR_KEEP_ALIVE === "true",
         adopted: Boolean(env.BGR_ADOPTED),
         memoryLimitMb: parseMemoryLimitMb(env) || null,
+        swapLimitMb: env.BGR_SWAP_LIMIT_MB ? Number(env.BGR_SWAP_LIMIT_MB) : null,
+        outOfMemoryEnds: env.BGR_OUT_OF_MEMORY_ENDS === "program" ? "program" : "service",
+        warnings: serviceWarnings(env),
         stopTimeoutMs: stopTimeoutOf(env),
         envFile: env.BGR_ENV_FILE || null,
         cpuLimit: Number(env.BGR_CPU_LIMIT) || null,
@@ -300,7 +307,7 @@ class BgrunClient implements Bgrun {
           (key) => (env[key] ?? null) !== settings[key],
         );
         const serviceGroup = serviceGroupOf(existing.pid);
-        const newLimit = changed.some((key) => ["BGR_MEMORY_LIMIT_MB", "BGR_CPU_LIMIT", "BGR_PROCESS_LIMIT"].includes(key));
+        const newLimit = changed.some((key) => ["BGR_MEMORY_LIMIT_MB", "BGR_SWAP_LIMIT_MB", "BGR_OUT_OF_MEMORY_ENDS", "BGR_CPU_LIMIT", "BGR_PROCESS_LIMIT"].includes(key));
         // Limits change on the running service when it has its own group.
         if (!changed.some((key) => LAUNCH_KEYS.includes(key)) && !(newLimit && !serviceGroup)) {
           const next = applySettings(env, settings);

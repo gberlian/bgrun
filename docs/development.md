@@ -10,7 +10,7 @@
 | Database | `src/db.ts` |
 | Start | `src/commands/run.ts`, `src/launch.ts`, `src/process-spawn.ts` |
 | Stop | `src/commands/cleanup.ts`, `src/process-tree.ts` |
-| Limits | `src/service-group.ts` |
+| Limits | `src/service-group.ts`, `src/memory-order.ts` |
 | One-time jobs | `src/job.ts` |
 | Proof that a PID is the service | `src/platform.ts`, `src/process-identity.ts`, `src/service-owner.ts` |
 | Take over and release | `src/adoption.ts` |
@@ -44,7 +44,7 @@ bun run build
 bun test                        # full suite: on Linux and macOS before every push
 ```
 
-Tests for limits and accounts need Linux, root, cron and two throwaway accounts:
+Tests for limits and accounts need Linux, root, cron and two throwaway accounts. GitHub runs them on every push; do not run them on a server in use:
 
 ```bash
 BGRUN_TEST_ACCOUNTS=one,two bun test tests/accounts.test.ts

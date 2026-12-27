@@ -186,7 +186,7 @@ function pidsOfRun(table: ProcessTable, name: string, run: string | undefined): 
 }
 
 /** The sandbox itself ends at once on TERM and takes the program with it, so only the program is asked. */
-function sandboxPids(table: ProcessTable, root: number): Set<number> {
+export function sandboxPids(table: ProcessTable, root: number): Set<number> {
   if (process.platform !== 'linux') return new Set();
   const isSandbox = (pid: number) => {
     try {

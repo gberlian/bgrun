@@ -73,7 +73,8 @@ export const systemName = () => (({ darwin: 'macOS', win32: 'Windows' }) as Reco
 /** Refuse limits that Linux would not enforce here. */
 export function assertLimits(env: Record<string, string>): void {
   const memory = Number(env.BGR_MEMORY_LIMIT_MB) > 0;
-  if (!(memory || env.BGR_CPU_LIMIT || env.BGR_PROCESS_LIMIT) || usableGroup()) return;
+  const asked = memory || env.BGR_CPU_LIMIT || env.BGR_PROCESS_LIMIT || env.BGR_SWAP_LIMIT_MB || env.BGR_OUT_OF_MEMORY_ENDS;
+  if (!asked || usableGroup()) return;
   const why = process.platform === 'linux' ? 'need root: run bgrun as root with --user <account>' : `are not supported on ${systemName()}`;
   const instead = memory ? '. To let the guard restart the service above a size instead, set BGR_MEMORY_LIMIT=500m in its environment' : '';
   throw new Error(`Memory, CPU and process limits ${why}${instead}`);
@@ -87,14 +88,15 @@ export function applyLimits(group: string, env: Record<string, string>): void {
   const set = (file: string, value: string) => {
     const path = join(group, file);
     if (existsSync(path)) writeFileSync(path, value);
-    else if (value !== 'max' && file !== 'memory.swap.max') throw new Error(`Linux offers no ${file} for this account`);
+    else if (value !== 'max' && (file !== 'memory.swap.max' || env.BGR_SWAP_LIMIT_MB)) throw new Error(`Linux offers no ${file} for this account`);
   };
   const memoryMb = env.BGR_MEMORY_RESTART === 'false' && !env.BGR_MEMORY_LIMIT_MB ? 0 : parseMemoryLimitMb(env);
-  set('memory.max', memoryMb ? String(Math.floor(memoryMb * 1024 * 1024)) : 'max');
-  // Without this a leaking service would fill the swap all services share before it reaches its limit.
-  set('memory.swap.max', memoryMb ? '0' : 'max');
-  // Out of memory ends the whole service, so the guard starts it again complete.
-  set('memory.oom.group', '1');
+  const bytes = (mb: number) => String(Math.floor(mb * 1024 * 1024));
+  // Out of memory ends the whole service, so the guard starts it again complete, unless it asked to lose one program only.
+  set('memory.oom.group', env.BGR_OUT_OF_MEMORY_ENDS === 'program' ? '0' : '1');
+  // Without a swap limit a leaking service would fill the swap all services share before it reaches its memory limit.
+  set('memory.swap.max', env.BGR_SWAP_LIMIT_MB ? bytes(Number(env.BGR_SWAP_LIMIT_MB)) : memoryMb ? '0' : 'max');
+  set('memory.max', memoryMb ? bytes(memoryMb) : 'max');
   if (env.BGR_CPU_LIMIT) set('cpu.max', `${Math.round(Number(env.BGR_CPU_LIMIT) * 100_000)} 100000`);
   else set('cpu.max', 'max');
   set('pids.max', env.BGR_PROCESS_LIMIT || 'max');

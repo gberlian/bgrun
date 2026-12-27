@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.4.0
+- `--out-of-memory-ends program` (`outOfMemoryEnds`): at the memory limit only the program that ran out ends, and the service keeps running. `--history` records it as `program_out_of_memory`. The default stays: the whole service ends and starts again.
+- `--swap-limit` (`swapLimitMb`): swap for a service. Without it, a service with a memory limit still gets none.
+- With `--out-of-memory-ends program`, Linux ends the programs a service started before its main program, also when the whole machine runs short.
+- A guarded service without a memory limit is marked in the list on Linux, and has `warnings` in `--json` and the SDK.
+
 ## 4.3.2
 - Fix: a mistyped or unknown command, such as `bgrun bot status` or `bgrun stop api`, is refused with a hint. Before, bgrun tried to start it as a service and left empty log files.
 - Fix: on macOS with Bun 1.2, the guard brought back only one of several guarded services that had ended together, such as after a reboot.

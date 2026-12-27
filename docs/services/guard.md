@@ -12,6 +12,22 @@
 
 ![[../../src/guard-service.ts#noteProcessLimit]]
 
+## Programs that end alone when memory runs out
+
+![[../../src/guard-service.ts#watchPrograms]]
+
+![[../../src/guard-service.ts#killsNoted]]
+
+![[../../src/memory-order.ts#programScores]]
+
+![[../../src/memory-order.ts#mainPids]]
+
+![[../../src/memory-order.ts#orderPrograms]]
+
+## Warning in the list
+
+![[../../src/guard-policy.ts#serviceWarnings]]
+
 ![[../../src/guard-service.ts#restartService]]
 
 ## Delay after a crash

@@ -597,7 +597,7 @@ await b.list({ group: "project-1" });                            // only that gr
 await b.stop("api");                                           // ends the whole process tree
 ```
 
-`start`, `ensure` and `restart` also take `guard`, `memoryLimitMb`, `cpuLimit`, `processLimit`, `sandbox: { writable, hide }`, `umask`, `afterStart`, `everySeconds`, `runTimeoutSeconds`, `stopTimeoutMs` (default 10 000) and `envFile`. They are kept across restarts.
+`start`, `ensure` and `restart` also take `guard`, `memoryLimitMb`, `swapLimitMb`, `outOfMemoryEnds`, `cpuLimit`, `processLimit`, `sandbox: { writable, hide }`, `umask`, `afterStart`, `everySeconds`, `runTimeoutSeconds`, `stopTimeoutMs` (default 10 000) and `envFile`. They are kept across restarts.
 
 A start that dies right away throws an error with the exit code and the last stderr lines. Output and error logs are appended and kept across restarts.
 
@@ -767,6 +767,7 @@ One guard process per bgrun home checks all guarded services every 2 seconds.
 |---|---|
 | Crash | Restarts it; repeated crashes wait 1 s, 2 s, 4 s … up to 5 minutes. Two stable minutes reset the delay |
 | Memory at `--memory-limit` | Starts it again after Linux ended it, and records `memory` in `--history` |
+| Memory at `--memory-limit` with `--out-of-memory-ends program` | Leaves the service running and records the ended program in `--history` |
 | Memory above `BGR_MEMORY_LIMIT` in its environment, such as `500m` | Restarts it after three high readings, 2 seconds apart; works without root and on macOS |
 | `bgrun --stop` | Leaves it stopped, also after a reboot |
 | The guard itself dies | Services keep running; the [boot entry](#start-at-boot) starts the guard again within a minute |
@@ -829,6 +830,8 @@ bgrun --user shop --name shop --directory /opt/shop --command "bun server.ts" --
 | Option | SDK field | Effect | Needs |
 |---|---|---|---|
 | `--memory-limit 768m` | `memoryLimitMb: 768` | Linux ends the service at the limit and the guard starts it again; turns the guard on | Linux, run as root: with `--user <account>`, or for root's own services |
+| `--swap-limit 256m` | `swapLimitMb: 256` | Swap the service may use. Without it, a service with a memory limit gets none | as `--memory-limit` |
+| `--out-of-memory-ends program` | `outOfMemoryEnds: 'program'` | At the memory limit Linux ends one program, normally the largest one the service started, and the service runs on; `--history` records `program_out_of_memory`. The default, `service`, ends the whole service and the guard starts it again. Turns the guard on | as `--memory-limit` |
 | `--cpu-limit 2.5` | `cpuLimit: 2.5` | Processor cores for the service and everything it starts | as `--memory-limit` |
 | `--process-limit 512` | `processLimit: 512` | Processes and threads at once | as `--memory-limit` |
 | `--read-only` | `sandbox: {}` | Read-only system, private `/tmp`, `/var/tmp` and `/dev`, other processes hidden, no new privileges | Linux with bubblewrap (`bwrap`), an account other than root |
@@ -839,6 +842,18 @@ bgrun --user shop --name shop --directory /opt/shop --command "bun server.ts" --
 bgrun refuses to start a service when it cannot apply one of these. On macOS it refuses the limits, `--read-only`, `--writable` and `--hide`; `--umask` and `--after-start` work.
 
 To remove a saved option, pass `null` for its SDK field to `restart`.
+
+With `--out-of-memory-ends program` the guard also sets the order in which Linux ends programs, for the service limit and for a shortage of the whole machine: commands started by the service's programs first, then those programs, the main program last. A new program gets its place within about 2 seconds.
+
+On Linux the list marks a guarded service that has no memory limit with `! no memory limit`; `--json` and the SDK have it in `warnings`.
+
+A service that root started with `--user` can give one command its own limit, without root:
+
+```typescript
+const { exitCode, outOfMemory } = await b.job({ argv: ["bun", "test"], cwd, memoryLimitMb: 800, swapLimitMb: 0 })
+```
+
+The command then counts against its own limit and not against the service's. This does not work inside `--read-only`, where bgrun refuses the job.
 
 At the process limit Linux refuses new processes and the service runs on; the guard records it in `--history`. Without `--read-only`, a hostile service could lift its own limits, because they belong to its account.
 
@@ -1012,6 +1027,8 @@ All state lives in `~/.bgr/`. To reset everything, delete this directory.
 | `--guard` / `--guard-off` | Turn automatic restart on or off | off |
 | `--env-file <path>` | Private `KEY=VALUE` file, never stored or shown | - |
 | `--memory-limit <size>` | [Memory limit](#limits-and-isolation) enforced by Linux, such as `500m`; turns the guard on | - |
+| `--swap-limit <size>` | [Swap](#limits-and-isolation) for the service, such as `256m` | none with a memory limit |
+| `--out-of-memory-ends <what>` | [What ends](#limits-and-isolation) at the memory limit: `service` or `program` | `service` |
 | `--cpu-limit <cores>` / `--process-limit <n>` | Limits enforced by Linux | - |
 | `--read-only`, `--writable <path>`, `--hide <path>` | [Isolation](#limits-and-isolation) | - |
 | `--umask <mask>` | Permissions of new files | - |

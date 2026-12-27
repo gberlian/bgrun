@@ -200,6 +200,8 @@ async function showHelp() {
       --force                Force restart existing process
       --env-file <path>      Private KEY=VALUE file; its values are never stored or shown
       --memory-limit <size>  Such as 500m (Linux, needs root)
+      --swap-limit <size>    Such as 256m; none by default with a memory limit (Linux, needs root)
+      --out-of-memory-ends <what>  service (default) | program: only the program that ran out ends (Linux, needs root)
       --cpu-limit <cores>    Such as 2.5 (Linux, needs root)
       --process-limit <n>    Most processes and threads at once (Linux, needs root)
       --read-only            Read-only system, private /tmp, no new privileges (Linux with bubblewrap, not for root)
@@ -331,6 +333,8 @@ const cliArgOptions = {
   group: { type: "string" as const },
   "env-file": { type: "string" as const },
   "memory-limit": { type: "string" as const },
+  "swap-limit": { type: "string" as const },
+  "out-of-memory-ends": { type: "string" as const },
   "stop-timeout": { type: "string" as const },
   "cpu-limit": { type: "string" as const },
   "process-limit": { type: "string" as const },
@@ -389,6 +393,11 @@ function serviceOptions(values: Record<string, unknown>): ServiceOptions {
   const limit = text("memory-limit");
   const memoryLimitMb = limit ? parseMemoryLimitMb({ BGR_MEMORY_LIMIT: limit }) : undefined;
   if (memoryLimitMb === 0) error("Use --memory-limit with a size such as 500m or 1g.");
+  const swap = text("swap-limit");
+  const swapLimitMb = swap === undefined ? undefined : parseMemoryLimitMb({ BGR_MEMORY_LIMIT: swap });
+  if (swapLimitMb === 0 && swap !== "0") error("Use --swap-limit with a size such as 256m, or 0.");
+  const ends = text("out-of-memory-ends");
+  if (ends !== undefined && ends !== "service" && ends !== "program") error("Use --out-of-memory-ends service | program.");
   const seconds = number("stop-timeout");
   const writable = values.writable as string[] | undefined;
   const hide = values.hide as string[] | undefined;
@@ -396,6 +405,8 @@ function serviceOptions(values: Record<string, unknown>): ServiceOptions {
     group: text("group"),
     guard: values.guard ? true : undefined,
     memoryLimitMb,
+    swapLimitMb,
+    outOfMemoryEnds: ends as ServiceOptions["outOfMemoryEnds"],
     cpuLimit: number("cpu-limit"),
     processLimit: number("process-limit"),
     stopTimeoutMs: seconds === undefined ? undefined : seconds * 1000,
@@ -443,7 +454,7 @@ async function handleJob(args: string[]): Promise<number> {
   const { group: _g, guard: _k, afterStart: _a, everySeconds: _e, ...options } = serviceOptions(values);
   const result = await runJob({ ...options, argv, cwd: values.directory as string | undefined }, { inherit: true, signal: stop.signal });
   if (result.timedOut) console.error(`[bgrun] ended after ${options.runTimeoutSeconds} s`);
-  if (result.outOfMemory) console.error("[bgrun] ended: out of memory");
+  if (result.outOfMemory) console.error(options.outOfMemoryEnds === "program" ? "[bgrun] a program was ended: out of memory" : "[bgrun] ended: out of memory");
   return result.exitCode;
 }
 

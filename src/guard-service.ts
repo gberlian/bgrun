@@ -24,7 +24,8 @@ import { getWatchedProcessName, isInternalProcessName, parseEnvString } from './
 import { stopProcessWatcher } from './watcher';
 import { isBootInstalled } from './boot';
 import { enterArgv } from './launch';
-import { groupOfRun, isMemoryEnforced, outOfMemoryKills, processLimitHits, sweepGroups, usableGroup } from './service-group';
+import { orderPrograms, type SeenProgram } from './memory-order';
+import { groupMembers, groupOfRun, isMemoryEnforced, outOfMemoryKills, processLimitHits, sweepGroups, usableGroup } from './service-group';
 
 export const GUARD_PROCESS_NAME = 'bgr-guard';
 const GUARD_INTERVAL_MS = 2_000;
@@ -32,8 +33,14 @@ const LOG_ROTATION_INTERVAL_MS = 60_000;
 const IDLE_EXIT_MS = 10_000;
 const LIMIT_NOTE_INTERVAL_MS = 60_000;
 
-/** pid: the start these numbers belong to. */
-type GuardState = { pid: number; restarts: number; nextRestartAt: number; aliveSince: number; memoryHits: number; limitNotedAt: number };
+/** pid: the start these numbers belong to. killsNoted: programs ended for memory that the history has, -1 when not read yet. */
+type GuardState = {
+  pid: number; restarts: number; nextRestartAt: number; aliveSince: number; memoryHits: number; limitNotedAt: number;
+  killsNoted: number; programs: Map<number, SeenProgram>;
+};
+const newState = (pid: number): GuardState => ({
+  pid, restarts: 0, nextRestartAt: 0, aliveSince: 0, memoryHits: 0, limitNotedAt: 0, killsNoted: -1, programs: new Map(),
+});
 
 export function getGuardStatus(): { running: boolean; pid: number | null } {
   const running = isProcessOperationLocked(GUARD_PROCESS_NAME);
@@ -110,6 +117,7 @@ async function restartService(proc: Process, reason: GuardRestartReason, state: 
   state.aliveSince = 0;
   state.memoryHits = 0;
   state.limitNotedAt = 0;
+  state.programs = new Map();
   const details = {
     by: GUARD_PROCESS_NAME,
     count: state.restarts,
@@ -123,6 +131,7 @@ async function restartService(proc: Process, reason: GuardRestartReason, state: 
     const result = await runProcess({ name: proc.name, force: true, expectedPid: proc.pid });
     if (result.process.pid === proc.pid || result.process.pid <= 0) return;
     state.pid = result.process.pid;
+    state.killsNoted = 0;
     addHistoryEntry(proc.name, 'guard_restart', result.process.pid, details);
     log(`restarted '${proc.name}' (${reason}, restart ${state.restarts}, next delay ${backoffMs / 1000} s)`);
   } catch (error) {
@@ -148,6 +157,36 @@ function noteProcessLimit(proc: Process, env: Record<string, string>, state: Gua
     addHistoryEntry(proc.name, 'process_limit', proc.pid, { refused, processLimit: Number(env.BGR_PROCESS_LIMIT) });
 }
 
+function killsNoted(proc: Process, state: GuardState): number {
+  if (state.killsNoted < 0) {
+    const last = getProcessHistory(proc.name).find((entry) => entry.event === 'program_out_of_memory' && entry.pid === proc.pid);
+    state.killsNoted = Number(JSON.parse(last?.metadata || '{}').total ?? 0);
+  }
+  return state.killsNoted;
+}
+
+/** Keep the order in which Linux ends the programs of a service, and record the ones it ended while the service ran on. */
+function watchPrograms(proc: Process, env: Record<string, string>, state: GuardState, table: ProcessTable): void {
+  if (env.BGR_OUT_OF_MEMORY_ENDS !== 'program' || !env.BGR_RUN_ID) return;
+  const group = groupOfRun(env.BGR_RUN_ID);
+  const total = outOfMemoryKills(group);
+  const noted = killsNoted(proc, state);
+  if (total > noted) {
+    // Linux does not tell which program it was; the largest one that is gone since the last look is the likely one.
+    const left = new Set(groupMembers(group));
+    const [likely] = [...state.programs].filter(([pid]) => !left.has(pid)).sort(([, x], [, y]) => y.memoryMb - x.memoryMb);
+    addHistoryEntry(proc.name, 'program_out_of_memory', proc.pid, {
+      ended: total - noted,
+      total,
+      memoryLimitMb: parseMemoryLimitMb(env) || undefined,
+      likely: likely && { pid: likely[0], program: likely[1].program, lastSeenMb: likely[1].memoryMb },
+    });
+    log(`'${proc.name}' runs on; Linux ended ${total - noted} of its programs for lack of memory`);
+    state.killsNoted = total;
+  }
+  state.programs = orderPrograms(group, proc.pid, table);
+}
+
 async function checkService(proc: Process, table: ProcessTable, state: GuardState): Promise<void> {
   const now = Date.now();
   const env = parseEnvString(proc.env);
@@ -157,10 +196,11 @@ async function checkService(proc: Process, table: ProcessTable, state: GuardStat
   let memoryBytes = 0;
   if (!(await isAlive(proc, table))) {
     // Linux ends a service at its limit; its group remembers why.
-    reason = env.BGR_RUN_ID && outOfMemoryKills(groupOfRun(env.BGR_RUN_ID)) ? 'memory' : 'crash';
+    reason = env.BGR_RUN_ID && outOfMemoryKills(groupOfRun(env.BGR_RUN_ID)) > killsNoted(proc, state) ? 'memory' : 'crash';
     state.aliveSince = 0;
   } else {
     state.aliveSince ||= now;
+    watchPrograms(proc, env, state, table);
     if (now - state.aliveSince >= GUARD_STABILITY_WINDOW_MS) state.restarts = 0;
     if (memoryLimitMb > 0 && env.BGR_MEMORY_RESTART !== 'false' && !isMemoryEnforced(proc.pid)) {
       memoryBytes = memoryUsed(proc, table);
@@ -220,7 +260,7 @@ export async function runGuard(): Promise<void> {
           if (getProcess(proc.name)?.pid !== proc.pid) continue;
           // A start by anyone else, also of a new service with an old name, begins without a delay.
           const known = states.get(proc.name);
-          const state = known?.pid === proc.pid ? known : { pid: proc.pid, restarts: 0, nextRestartAt: 0, aliveSince: 0, memoryHits: 0, limitNotedAt: 0 };
+          const state = known?.pid === proc.pid ? known : newState(proc.pid);
           states.set(proc.name, state);
           busy.add(proc.name);
           checkService(proc, table, state)

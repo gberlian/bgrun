@@ -9,6 +9,10 @@ export interface ServiceOptions {
   guard?: boolean;
   /** MiB for the service and everything it starts. Linux ends it at the limit; needs root to place the account. Turns the guard on. null removes it. */
   memoryLimitMb?: number | null;
+  /** Swap in MiB, enforced by Linux. Without it a service with a memory limit gets none. null removes it. */
+  swapLimitMb?: number | null;
+  /** service (default): out of memory ends the whole service and the guard starts it again. program: only the program that ran out ends. */
+  outOfMemoryEnds?: 'service' | 'program' | null;
   /** Time between the stop signal and a forced kill. Default 10 000. */
   stopTimeoutMs?: number;
   /** Private KEY=VALUE file, read at every start. bgrun stores its path, never its values. null removes it. */
@@ -36,6 +40,8 @@ const SETTING_KEYS = [
   'BGR_MEMORY_LIMIT_MB',
   'BGR_MEMORY_LIMIT',
   'BGR_MEMORY_RESTART',
+  'BGR_SWAP_LIMIT_MB',
+  'BGR_OUT_OF_MEMORY_ENDS',
   'BGR_STOP_TIMEOUT_MS',
   'BGR_ENV_FILE',
   'BGR_DEPENDS_ON',
@@ -81,6 +87,16 @@ export function toServiceSettings(options: ServiceOptions): ServiceSettings {
     if (guard === false) throw new Error('A memory limit needs the guard');
     settings.BGR_MEMORY_LIMIT_MB = String(options.memoryLimitMb);
     guard = true;
+  }
+  if (options.swapLimitMb !== undefined) settings.BGR_SWAP_LIMIT_MB = positive('swapLimitMb', options.swapLimitMb, 0);
+  if (options.outOfMemoryEnds !== undefined) {
+    if (![null, 'service', 'program'].includes(options.outOfMemoryEnds)) throw new Error("outOfMemoryEnds must be 'service' or 'program'");
+    const program = options.outOfMemoryEnds === 'program';
+    settings.BGR_OUT_OF_MEMORY_ENDS = program ? 'program' : null;
+    if (program) {
+      if (guard === false) throw new Error('Ending only the program that ran out of memory needs the guard');
+      guard = true;
+    }
   }
   if (options.everySeconds !== undefined) {
     settings.BGR_EVERY_S = positive('everySeconds', options.everySeconds, 1);

@@ -1,4 +1,5 @@
 import { getCurrentProcesses } from "../db";
+import { serviceWarnings } from "../guard-policy";
 import { parseEnvString, isInternalProcessName } from "../utils";
 import { inspectManagedProcessSnapshot, type ServiceStatus } from "../process-snapshot";
 
@@ -23,6 +24,7 @@ type ProcessJsonRow = {
   directory: string;
   runtime: string;
   timestamp: string;
+  warnings: string[];
   env: Record<string, string>;
 };
 
@@ -72,6 +74,7 @@ export function formatProcessLine(
     pid: number | null;
     ports: number[];
     startedAt: string;
+    warnings?: string[];
   },
   now = Date.now(),
 ): string {
@@ -93,6 +96,7 @@ export function formatProcessLine(
   }
 
   parts.push(formatRuntime(snapshot.startedAt, now));
+  parts.push(...(snapshot.warnings ?? []).map((warning) => `! ${warning}`));
   return parts.join("  ");
 }
 
@@ -114,6 +118,7 @@ function printFastJson(filtered: ReturnType<typeof getFilteredProcesses>) {
       directory: proc.workdir,
       runtime: status === "running" ? formatRuntime(proc.timestamp) : "-",
       timestamp: proc.timestamp,
+      warnings: serviceWarnings(envVars),
       env: envVars,
     };
   });
@@ -152,6 +157,7 @@ export async function showAll(opts?: ShowAllOptions) {
         directory: proc.workdir,
         runtime: running ? formatRuntime(proc.timestamp) : "-",
         timestamp: proc.timestamp,
+        warnings: serviceWarnings(envVars),
         env: envVars,
       });
     }
@@ -167,6 +173,6 @@ export async function showAll(opts?: ShowAllOptions) {
 
   for (const proc of filtered) {
     const snapshot = await inspectManagedProcessSnapshot(proc);
-    console.log(formatProcessLine(snapshot));
+    console.log(formatProcessLine({ ...snapshot, warnings: serviceWarnings(parseEnvString(proc.env)) }));
   }
 }
