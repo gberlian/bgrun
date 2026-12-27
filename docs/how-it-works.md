@@ -130,6 +130,12 @@ What a guarded service inherits:
 
 ![[../src/resource-monitor.ts#sampleManagedResources]]
 
+## Writing while another bgrun process writes
+
+![[../src/db.ts#getDb]]
+
+![[../src/db.ts#writeTransaction]]
+
 ## The guard and the boot entry
 
 ![[services/guard.md]]

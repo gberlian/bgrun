@@ -1,3 +1,4 @@
+import type { Database as SqliteDatabase } from "bun:sqlite";
 import { Database, z, type AugmentedEntity } from "sqlite-zod-orm";
 import { ensureDir } from "./platform";
 import { join, dirname } from "path";
@@ -112,11 +113,23 @@ function createDatabase(): ProcessDatabase {
   );
 }
 
+const connectionOf = (database: ProcessDatabase) =>
+  (database as unknown as { db: SqliteDatabase }).db;
+
+/**
+ * Takes the write lock before it reads. A transaction that reads first and writes later is refused at once,
+ * without any waiting, when another bgrun process writes in between.
+ */
+function writeTransaction<T>(change: () => T): T {
+  return connectionOf(getDb()).transaction(change).immediate();
+}
+
 export function getDb(): ProcessDatabase {
   const activeDbPath = getDatabasePath();
   let database = databases.get(activeDbPath);
   if (!database) {
     database = createDatabase();
+    connectionOf(database).run("PRAGMA busy_timeout = 5000");
     try {
       if (process.platform !== "win32") chmodSync(activeDbPath, 0o600);
     } catch {}
@@ -186,7 +199,7 @@ export function insertProcess(
 export function replaceProcess(
   data: ProcessDefinitionInput,
 ): AugmentedEntity<typeof ProcessSchema> {
-  return getDb().transaction(() => {
+  return writeTransaction(() => {
     const inserted = insertProcess(data);
     for (const row of getDb()
       .process.select()
@@ -213,7 +226,7 @@ export function clearProcessOwnership(
   name: string,
   expected?: { pid: number; startIdentity?: string },
 ): boolean {
-  return getDb().transaction(() => {
+  return writeTransaction(() => {
     const proc = getProcess(name);
     if (!proc) return false;
     if (expected) {

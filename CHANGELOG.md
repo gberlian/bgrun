@@ -5,6 +5,7 @@
 - `--swap-limit` (`swapLimitMb`): swap for a service. Without it, a service with a memory limit still gets none.
 - With `--out-of-memory-ends program`, Linux prefers to end the programs a service started rather than its main program, also when the whole machine runs short.
 - A guarded service without a memory limit is marked in the list on Linux, and has `warnings` in `--json` and the SDK.
+- Fix: `stop` and other commands wait up to 5 seconds while another bgrun process writes to the database. Before, they could fail at once with `database is locked`.
 
 ## 4.3.2
 - Fix: a mistyped or unknown command, such as `bgrun bot status` or `bgrun stop api`, is refused with a hint. Before, bgrun tried to start it as a service and left empty log files.
