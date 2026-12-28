@@ -16,6 +16,7 @@ export async function POST(req: Request) {
     const body = (await req.json()) as { enabled: boolean };
     const processes = getAllProcesses();
     let count = 0;
+    const kept: string[] = [];
 
     for (const proc of processes) {
       if (isInternalProcessName(proc.name)) continue;
@@ -25,6 +26,11 @@ export async function POST(req: Request) {
       const alreadyGuarded = env.BGR_KEEP_ALIVE === "true";
       if (body.enabled && alreadyGuarded) continue;
       if (!body.enabled && !alreadyGuarded) continue;
+      // The guard answers the requests of a service with approved services.
+      if (!body.enabled && env.BGR_CONTROL) {
+        kept.push(proc.name);
+        continue;
+      }
 
       if (body.enabled) {
         env.BGR_KEEP_ALIVE = "true";
@@ -42,6 +48,7 @@ export async function POST(req: Request) {
       action: body.enabled ? "guarded" : "unguarded",
       count,
       total: processes.length,
+      kept,
     });
   } catch (err: any) {
     return Response.json({ error: err.message }, { status: 500 });

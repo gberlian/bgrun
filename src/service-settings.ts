@@ -155,6 +155,12 @@ export function applySettings(env: Record<string, string>, settings: ServiceSett
   return next;
 }
 
+/** Approved services need the guard: it answers the requests. */
+export function assertControlGuarded(env: Record<string, string>): void {
+  if (env.BGR_CONTROL && env.BGR_KEEP_ALIVE !== 'true')
+    throw new Error('Control of approved services (--control) needs the guard. Remove the approvals first: control: null');
+}
+
 export function pickSettings(env: Record<string, string>): Record<string, string> {
   return Object.fromEntries(Object.entries(env).filter(([key]) => SETTING_KEYS.includes(key)));
 }

@@ -3,9 +3,10 @@ import { realpathSync } from 'node:fs';
 import net from 'node:net';
 import { join } from 'node:path';
 import { getBgrHome } from './paths';
-import type { LogOptions, ManagedProcess, ProcessLogs } from './sdk';
+import { getActiveBgrunRuntime } from './runtime-context';
+import type { ManagedProcess, ProcessLogs } from './sdk';
 
-const CONNECT_LIMIT_MS = 10_000;
+const CONNECT_LIMIT_MS = 30_000;
 const ANSWER_LIMIT_MS = 180_000;
 
 /** What an isolated service may know about an approved one. The command stays out: it may hold a password. */
@@ -18,19 +19,19 @@ export interface ServiceControl {
   /** The approved services that exist. */
   list(): Promise<ControlledService[]>;
   get(name: string): Promise<ControlledService | null>;
-  /** At most the last 1000 lines. */
-  logs(name: string, options?: LogOptions): Promise<ProcessLogs>;
+  /** The last lines, 100 unless given and at most 1000. */
+  logs(name: string, options?: { lines?: number }): Promise<ProcessLogs>;
   /** Also starts a stopped service. */
   restart(name: string): Promise<ControlledService>;
 }
 
-/** The same path inside and outside the isolation. Each service sees only its own folder. */
+/** The same path inside and outside the isolation. Each service sees only its own folder; as with locks, each database has its own. */
 export function controlSocket(name: string): string {
   let home = getBgrHome();
   try {
     home = realpathSync(home);
   } catch {}
-  return join(home, 'control', createHash('sha256').update(name).digest('hex').slice(0, 12), 'bgrun.sock');
+  return join(home, 'control', createHash('sha256').update(`${getActiveBgrunRuntime().key}:${name}`).digest('hex').slice(0, 12), 'bgrun.sock');
 }
 
 function send(path: string, request: string): Promise<{ answer: string } | { unreachable: Error }> {
@@ -66,10 +67,10 @@ function send(path: string, request: string): Promise<{ answer: string } | { unr
 export function createServiceControl(options: { socket?: string } = {}): ServiceControl {
   const path = options.socket ?? process.env.BGRUN_CONTROL;
   if (!path) throw new Error('No services are approved for this program: bgrun must start it with --read-only and --control <name>');
-  const call = async (method: string, name?: string, settings?: LogOptions) => {
+  const call = async (method: string, name?: string, settings?: { lines?: number }) => {
     const request = JSON.stringify({ method, name, options: settings });
-    const deadline = Date.now() + CONNECT_LIMIT_MS;
-    // The guard opens the connection just after a first start, and again after its own restart.
+    // The guard opens the connection once a first start is confirmed, and again after its own restart.
+    const deadline = Date.now() + CONNECT_LIMIT_MS + (Number(process.env.BGR_STARTUP_HEALTH_GRACE_MS) || 0);
     while (true) {
       const result = await send(path, request);
       if ('answer' in result) {

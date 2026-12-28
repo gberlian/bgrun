@@ -6,6 +6,7 @@ import { addHistoryEntry } from './db';
 import { getBgrHome, getDatabasePath } from './paths';
 import { spawnProcess } from './process-spawn';
 import { assertLimits, systemName } from './service-group';
+import { assertControlGuarded } from './service-settings';
 
 const AFTER_START_LIMIT_MS = 60_000;
 
@@ -51,7 +52,7 @@ export function assertLaunchable(env: Record<string, string>, { saved = {}, open
 /** The guard answers, and only to the one program it can recognise. */
 function assertControl(env: Record<string, string>): void {
   if (!env.BGR_PROCESS_NAME) throw new Error('A job cannot control services (--control)');
-  if (env.BGR_KEEP_ALIVE !== 'true') throw new Error('Control of approved services (--control) needs the guard');
+  assertControlGuarded(env);
   if (env.BGR_EVERY_S) throw new Error('Control of approved services (--control) cannot be combined with --every');
   const path = controlSocket(env.BGR_PROCESS_NAME);
   if (Buffer.byteLength(path) > 107) throw new Error(`Control of approved services (--control) needs a shorter bgrun home: Linux allows 107 characters for '${path}'`);

@@ -32,6 +32,9 @@ export async function POST(req: Request) {
     if (body.enabled) {
       env.BGR_KEEP_ALIVE = "true";
     } else {
+      // The guard answers the requests of a service with approved services.
+      if (env.BGR_CONTROL)
+        return Response.json({ error: `'${body.name}' controls approved services, which needs the guard` }, { status: 409 });
       delete env.BGR_KEEP_ALIVE;
     }
 

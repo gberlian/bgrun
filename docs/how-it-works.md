@@ -68,6 +68,10 @@ What a guarded service inherits:
 
 ![[../src/launch.ts#assertControl]]
 
+![[../src/service-settings.ts#assertControlGuarded]]
+
+![[../src/control.ts#controlSocket]]
+
 ![[../src/control.ts#createServiceControl]]
 
 ![[../src/control.ts#ServiceControl]]

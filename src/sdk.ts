@@ -10,6 +10,7 @@ import { createRpcClient, type RemoteOptions } from "./rpc";
 import { applyLimits, currentUser, isMemoryEnforced, serviceGroupOf } from "./service-group";
 import {
   applySettings,
+  assertControlGuarded,
   LAUNCH_KEYS,
   stopTimeoutOf,
   toServiceSettings,
@@ -318,6 +319,7 @@ class BgrunClient implements Bgrun {
         const needsStart = (key: string) => LAUNCH_KEYS.includes(key) || (key === "BGR_CONTROL" && !env[key]);
         if (!changed.some(needsStart) && !(newLimit && !serviceGroup)) {
           const next = applySettings(env, settings);
+          assertControlGuarded(next);
           if (changed.length && serviceGroup) applyLimits(serviceGroup, next);
           if (changed.length) updateProcessEnv(options.name, stringifyEnvString(next));
           await syncProcessWatcher(options.name, next);

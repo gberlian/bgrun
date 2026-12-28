@@ -35,12 +35,22 @@ export function canTakeOver(): boolean {
 
 const parentOf = (pid: number) => Number(/^PPid:\s+(\d+)$/m.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))?.[1] ?? 0);
 
+/** The saved process is running, so the service is not between two starts. */
+export function isRegisteredRunning(service: Process): boolean {
+  try {
+    return service.pid > 0 && !!service.start_identity &&
+      !/^State:\s+[ZX]/m.test(readFileSync(`/proc/${service.pid}/status`, 'utf8')) &&
+      getProcessBirthId(service.pid, service.start_identity) === service.start_identity;
+  } catch {
+    return false; // It ended meanwhile.
+  }
+}
+
 /** Only the program bgrun itself started in the isolation, not what that program starts. */
 export function isMainProgram(pid: number, service: Process): boolean {
   try {
     const sandbox = parentOf(pid);
-    return service.pid > 0 && sandbox > 0 && parentOf(sandbox) === service.pid && isFirstInside(pid, sandbox) &&
-      !!service.start_identity && getProcessBirthId(service.pid, service.start_identity) === service.start_identity;
+    return sandbox > 0 && parentOf(sandbox) === service.pid && isFirstInside(pid, sandbox) && isRegisteredRunning(service);
   } catch {
     return false; // It ended meanwhile.
   }

@@ -90,6 +90,12 @@ test('approved services are a saved setting, and wrong values are refused', () =
   expect(() => createServiceControl()).toThrow('No services are approved');
 });
 
+test('two databases in one home never share a connection', () => {
+  const socketOf = (file: string) => withBgrunRuntime(resolveBgrunRuntime({ home, db: join(home, file) }), () => controlSocket('panel'));
+  expect(socketOf('bgrun.sqlite')).toBe(inHome(() => controlSocket('panel')));
+  expect(socketOf('other.sqlite')).not.toBe(socketOf('bgrun.sqlite'));
+});
+
 unix('control without isolation is refused, and on macOS always', async () => {
   const service = { name: 'open', argv: ['/bin/sleep', '4401'], cwd: root, control: ['shop'] };
   await expect(b.start(service)).rejects.toThrow('add --read-only');
@@ -123,6 +129,10 @@ sandboxed('an isolated program controls exactly its approved services, and nothi
   await b.stop('shop');
   expect((await ask({ method: 'get', args: ['shop'] })).value.status).toBe('stopped');
   expect((await ask({ method: 'restart', args: ['shop'] })).value.status).toBe('running');
+
+  // Old logs stay out, whatever is asked for.
+  const old = await ask({ raw: { method: 'logs', name: 'shop', options: { lines: 1, since: 0, times: true } } });
+  expect(old.value.stdout.trim()).toBe('open');
 
   // Not approved, not existing, not offered.
   for (const method of ['logs', 'restart']) expect((await ask({ method, args: ['private'] })).error).toContain('not approved');
@@ -163,6 +173,14 @@ sandboxed('an isolated program controls exactly its approved services, and nothi
   expect(again?.control).toEqual(['private']);
   expect(await names()).toEqual(['private']);
 
+  // The guard answers the requests, so it stays on.
+  await expect(b.ensure({ name: 'panel', guard: false })).rejects.toThrow('needs the guard');
+  const off = Bun.spawnSync([process.execPath, join(import.meta.dir, '../src/index.ts'), '--home', home, 'panel', '--guard-off'],
+    { env: { ...process.env, BGRUN_DB: db }, stdout: 'pipe', stderr: 'pipe' });
+  expect(off.exitCode).not.toBe(0);
+  expect(off.stderr.toString() + off.stdout.toString()).toContain('needs the guard');
+  expect(await b.get('panel')).toMatchObject({ guarded: true, pid: again!.pid, control: ['private'] });
+
   // Withdrawn while it runs.
   expect((await b.ensure({ name: 'panel', control: null })).pid).toBe(again!.pid);
   expect((await ask({ method: 'restart', args: ['private'] })).error).toBeString();
@@ -172,4 +190,20 @@ sandboxed('an isolated program controls exactly its approved services, and nothi
   expect((await b.get('panel'))!.pid).toBe(again!.pid);
   await b.remove('panel');
   expect(await until(() => !existsSync(socket))).toBe(true);
+});
+
+sandboxed('a program that asks at once waits until a slow start is confirmed', async () => {
+  await b.start({ name: 'slow-app', argv: ['/bin/sleep', '4405'], cwd: root });
+  process.env.BGR_STARTUP_HEALTH_GRACE_MS = '35000'; // longer than the program waits by itself
+  try {
+    const script = `const { createServiceControl } = await import('${join(import.meta.dir, '../src/api.ts')}');
+      console.log(JSON.stringify((await createServiceControl().list()).map((row) => row.name)));
+      setInterval(() => {}, 1000);`;
+    await b.start({ name: 'eager', argv: [process.execPath, '-e', script], cwd: root, sandbox: {}, control: ['slow-app'] });
+  } finally {
+    process.env.BGR_STARTUP_HEALTH_GRACE_MS = '200';
+  }
+  expect(await until(async () => (await b.logs('eager')).stdout.trim())).toBe('["slow-app"]');
+  await b.remove('eager');
+  await b.remove('slow-app');
 });

@@ -5,6 +5,7 @@ import {
   updateProcessEnv,
 } from "../db";
 import { announce, error } from "../logger";
+import { assertControlGuarded } from "../service-settings";
 import { ensureProcessWatcher, stopProcessWatcher } from "../watcher";
 import {
   isInternalProcessName,
@@ -52,6 +53,7 @@ export async function handleGuardToggle(
   }
 
   delete env.BGR_KEEP_ALIVE;
+  assertControlGuarded(env);
   await retryDatabaseOperation(() =>
     updateProcessEnv(targetName, stringifyEnvString(env)),
   );

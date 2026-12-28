@@ -873,13 +873,14 @@ import { createServiceControl } from "bgrun"; // inside panel
 const services = createServiceControl();
 await services.list();                       // name, group, status, pid, ports, startedAt, cwd, guarded, warnings
 await services.get("shop");                  // null when it is not approved or does not exist
-await services.logs("shop", { lines: 200 }); // at most the last 1000 lines; also times and since
+await services.logs("shop", { lines: 200 }); // the last lines: 100 unless given, at most 1000
 await services.restart("shop");              // also starts a stopped service
 ```
 
 - Nothing else is possible: no stop, no other command, no change of settings. A restart uses what bgrun saved for the service and is recorded in its `--history` as `restart_requested`.
 - Only the program bgrun starts may ask. What it starts itself is refused, so a start script must end in `exec`.
-- To change the approved services while it runs, call `ensure({ name: "panel", control: [...] })`. The first approval needs a restart.
+- To change the approved services while it runs, call `createBgrun({ user: "shop" }).ensure({ name: "panel", control: [...] })` as root, or `ensure` as the account itself. The first approval needs a restart.
+- The guard answers the requests, so it cannot be turned off while services are approved.
 - An approved service runs with its own isolation, or with none. If the isolated service can write that service's code or `.config.toml`, a restart runs what it wrote.
 
 ---

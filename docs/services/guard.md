@@ -42,6 +42,8 @@
 
 ![[../../src/caller.ts#isMainProgram]]
 
+![[../../src/caller.ts#isRegisteredRunning]]
+
 ![[../../src/process-tree.ts#isFirstInside]]
 
 ![[../../src/caller.ts#canTakeOver]]

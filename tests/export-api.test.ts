@@ -57,6 +57,34 @@ afterAll(() => {
 });
 
 describe("export API routes", () => {
+  test("the dashboard cannot turn the guard off for a service with approved services", async () => {
+    const name = "export-control-proc";
+    const guard = await import("../dashboard/app/api/guard/route");
+    const guardAll = await import("../dashboard/app/api/guard-all/route");
+    const post = (body: unknown) =>
+      new Request("http://localhost/api/guard", { method: "POST", body: JSON.stringify(body) });
+    dbMod.insertProcess({
+      pid: 0,
+      workdir: tempDir,
+      command: "sleep 1",
+      name,
+      env: dbMod.stringifyEnvString({ BGR_KEEP_ALIVE: "true", BGR_READ_ONLY: "true", BGR_CONTROL: "shop" }),
+      configPath: "",
+      stdout_path: join(tempDir, "control-out.txt"),
+      stderr_path: join(tempDir, "control-err.txt"),
+    });
+    try {
+      const one = await guard.POST(post({ name, enabled: false }));
+      expect(one.status).toBe(409);
+      expect((await one.json()).error).toContain("needs the guard");
+      const all = await (await guardAll.POST(post({ enabled: false }))).json();
+      expect(all).toMatchObject({ ok: true, count: 0, kept: [name] });
+      expect(dbMod.parseEnvString(dbMod.getProcess(name)!.env).BGR_KEEP_ALIVE).toBe("true");
+    } finally {
+      dbMod.removeProcessByName(name);
+    }
+  });
+
   test("history route exports filtered CSV", async () => {
     cleanupHistoryEntries(historyProcess);
     dbMod.addHistoryEntry(historyProcess, "deploy", 1234, {

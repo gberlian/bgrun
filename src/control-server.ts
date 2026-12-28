@@ -1,19 +1,20 @@
-import { mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import net from 'node:net';
 import { dirname } from 'node:path';
-import { callerReader, isMainProgram } from './caller';
+import { callerReader, isMainProgram, isRegisteredRunning } from './caller';
 import { controlSocket, type ControlledService } from './control';
 import { addHistoryEntry, getProcess, type Process } from './db';
 import { getErrorMessage } from './error-utils';
+import { readLogTail } from './log-io';
 import { isProcessOperationLocked } from './operation-locks';
 import { getDefaultBgrun, type ManagedProcess } from './sdk';
 import { isInternalProcessName, parseEnvString } from './utils';
 
 const REQUEST_LIMIT = 4_096;
 const REQUEST_WAIT_MS = 5_000;
-const START_WAIT_MS = 15_000;
+const START_WAIT_MS = 150_000;
 const MOST_LINES = 1_000;
-const MOST_CHARACTERS = 1024 * 1024;
+const MOST_LOG_BYTES = 1024 * 1024;
 
 const servers = new Map<string, net.Server>();
 
@@ -30,9 +31,10 @@ const visible = ({ name, group, status, pid, ports, startedAt, cwd, guarded, war
 async function requireMainProgram(owner: string, caller: number | null): Promise<void> {
   const deadline = Date.now() + START_WAIT_MS;
   while (true) {
-    const starting = isProcessOperationLocked(owner) && Date.now() < deadline;
+    const locked = isProcessOperationLocked(owner);
     const service = getProcess(owner);
     if (caller && service && isMainProgram(caller, service)) return;
+    const starting = locked && Date.now() < deadline && !(service && isRegisteredRunning(service));
     if (!caller || !starting) throw new Error(`Only the main program of '${owner}' may control its approved services`);
     await Bun.sleep(100);
   }
@@ -52,9 +54,12 @@ async function answer(owner: string, caller: number | null, text: string): Promi
     addHistoryEntry(name, 'restart_requested', row.pid ?? undefined, { by: owner });
     return visible(row);
   }
-  const lines = Math.min(Math.max(1, Math.floor(Number(options?.lines)) || (options?.since === undefined ? 100 : MOST_LINES)), MOST_LINES);
-  const { stdout, stderr } = await client.logs(name, { lines, times: options?.times === true, since: options?.since });
-  return { stdout: stdout.slice(-MOST_CHARACTERS), stderr: stderr.slice(-MOST_CHARACTERS) };
+  const proc = getProcess(name);
+  if (!proc) throw new Error(`No process found named '${name}'`);
+  // Only the end of the current files: the guard has other services to look after.
+  const lines = Math.min(Math.max(1, Math.floor(Number(options?.lines)) || 100), MOST_LINES);
+  const tail = (path: string) => (existsSync(path) ? readLogTail(path, lines, MOST_LOG_BYTES) : '');
+  return { stdout: tail(proc.stdout_path), stderr: tail(proc.stderr_path) };
 }
 
 function open(owner: string): net.Server {
