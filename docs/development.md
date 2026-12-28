@@ -27,6 +27,7 @@
 - Refuse the start when a requested limit or isolation cannot be applied.
 - Change a service only while holding its operation lock.
 - Until a start is verified and saved, end the new process if anything fails.
+- Keep `src/sdk.ts` and `src/control.ts` at these paths and in the npm package: the Arpeh board loads them there, because an install from GitHub has no `dist`.
 - Never generate a systemd unit. The boot entry is one crontab line or launchd agent.
 
 ## Add an option

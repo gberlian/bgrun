@@ -115,6 +115,22 @@ afterAll(() => {
   }
 });
 
+describe("installed package source", () => {
+  test("offers the same control and SDK from its source folder as from its entry point", async () => {
+    const script = `
+      const at = (file) => new URL("./src/" + file, import.meta.resolve("bgrun/package.json")).href;
+      const [entry, control, sdk] = [await import("bgrun"), await import(at("control.ts")), await import(at("sdk.ts"))];
+      console.log(JSON.stringify([entry, control].map((m) => Object.keys(m.createServiceControl()))));
+      console.log(JSON.stringify([entry, sdk].map((m) => typeof m.createBgrun)));`;
+    const { stdout } = await runCommand([process.execPath, "-e", script], installRoot, {
+      ...Bun.env,
+      BGRUN_CONTROL: join(installRoot, "none.sock"),
+    });
+    const methods = ["list", "get", "logs", "restart"];
+    expect(stdout.trim().split("\n").map((line) => JSON.parse(line))).toEqual([[methods, methods], ["function", "function"]]);
+  });
+});
+
 describe("installed package dashboard routes", () => {
   test("ships a working packaged dashboard runtime bridge", () => {
     expect(typeof runtimeMod.getVersion).toBe("function");

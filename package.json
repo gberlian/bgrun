@@ -1,6 +1,6 @@
 {
   "name": "bgrun",
-  "version": "4.4.1",
+  "version": "4.5.0",
   "description": "bgrun — A lightweight process manager for Bun",
   "type": "module",
   "main": "./dist/api.js",
@@ -32,6 +32,8 @@
   },
   "files": [
     "dist",
+    "src",
+    "!src/**/*.test.ts",
     "bin",
     "runtime",
     "dashboard/app",

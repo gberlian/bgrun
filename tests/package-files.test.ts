@@ -43,8 +43,10 @@ describe("published package contents", () => {
     expect(files).toContain("dist/log-rotation.js");
   });
 
-  test("does not ship runtime src tree anymore", async () => {
+  test("ships the source the Arpeh board loads, without tests", async () => {
     const files = await getPackFiles();
-    expect(files.some((file) => file.startsWith("src/"))).toBe(false);
+    expect(files).toContain("src/sdk.ts");
+    expect(files).toContain("src/control.ts");
+    expect(files.filter((file) => file.includes(".test."))).toEqual([]);
   });
 });

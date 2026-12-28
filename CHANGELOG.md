@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 4.5.0
 - `--control <service>` (`control`) with `createServiceControl()`: the main program of a `--read-only` service can list, restart and read the logs of approved services of its account. Commands it starts, other services and every other action are refused.
+- The npm package includes `src/` again, without tests. A program that loads `src/sdk.ts` or `src/control.ts`, because an install from GitHub has no `dist`, now works with both.
 
 ## 4.4.1
 - Fix: the refusal of `--memory-limit` on macOS and without root, and the README, name the places where the guard's restart size can be set: `[bgr] memory_limit` in `.config.toml` or `BGR_MEMORY_LIMIT` in the SDK's `env`. A shell variable or `--env-file` never set it.

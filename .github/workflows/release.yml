@@ -62,3 +62,7 @@ jobs:
             sleep 15
           done
           node_modules/.bin/bgrun --version
+          BGRUN_CONTROL=/none bun -e '
+            const source = new URL("./src/control.ts", import.meta.resolve("bgrun/package.json")).href;
+            for (const from of ["bgrun", source]) console.log(from, Object.keys((await import(from)).createServiceControl()));
+          '

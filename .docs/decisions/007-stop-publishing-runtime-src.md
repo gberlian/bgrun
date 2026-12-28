@@ -23,6 +23,8 @@ So the package is now carrying temporary publish-time baggage that is no longer 
 | C. Replace shipped `src/` with a second compatibility shadow tree | Extreme backwards cushion | Extra complexity for little value now that package exports and dashboard runtime are already on `dist/*` |
 
 ## Decision
+Replaced by [008](008-publish-src-again.md).
+
 **Option B** — stop publishing runtime `src/` files now.
 
 Implementation rules:
