@@ -53,6 +53,7 @@ import { serviceOwnerId } from "../service-owner";
 import { endGroup, endLeftovers } from "../process-tree";
 import { createServiceGroup, newRunId } from "../service-group";
 import { assertLaunchable, runAfterStart, serviceArgv } from "../launch";
+import { controlSocket } from "../control";
 import {
   applySettings,
   cleanEnvironment,
@@ -449,10 +450,15 @@ export async function runProcess(
         );
       }
 
+      const control = env.BGR_CONTROL ? controlSocket(name) : undefined;
+      if (control) mkdirSync(dirname(control), { recursive: true, mode: 0o700 });
       group = createServiceGroup(runId, env);
       childEnv = buildManagedProcessEnv(
         env.BGR_KEEP_ALIVE === "true" ? cleanEnvironment() : Bun.env,
-        { ...privateEnv, ...env, BGR_PROCESS_OWNER: serviceOwnerId(), BGR_RUN_ID: runId },
+        {
+          ...privateEnv, ...env, BGR_PROCESS_OWNER: serviceOwnerId(), BGR_RUN_ID: runId,
+          ...(control ? { BGRUN_CONTROL: control } : {}),
+        },
         sources.removed,
       );
       const spawnedChild = (await spawnProcess(

@@ -34,7 +34,7 @@ function collect(stream: ReadableStream<Uint8Array> | null) {
 }
 
 /** A command that runs once. It is not listed; everything it started has ended when the call returns. */
-export interface JobOptions extends Omit<ServiceOptions, 'group' | 'guard' | 'afterStart' | 'everySeconds'> {
+export interface JobOptions extends Omit<ServiceOptions, 'group' | 'guard' | 'afterStart' | 'everySeconds' | 'control'> {
   command?: string;
   argv?: string[];
   cwd?: string;

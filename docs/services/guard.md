@@ -30,6 +30,24 @@
 
 ![[../../src/guard-service.ts#restartService]]
 
+## Requests of an isolated service
+
+![[../../src/control-server.ts#serveControls]]
+
+![[../../src/control-server.ts#open]]
+
+![[../../src/caller.ts#callerReader]]
+
+![[../../src/control-server.ts#requireMainProgram]]
+
+![[../../src/caller.ts#isMainProgram]]
+
+![[../../src/process-tree.ts#isFirstInside]]
+
+![[../../src/caller.ts#canTakeOver]]
+
+![[../../src/control-server.ts#answer]]
+
 ## Delay after a crash
 
 ![[../../src/guard-policy.ts#getGuardBackoffMs]]

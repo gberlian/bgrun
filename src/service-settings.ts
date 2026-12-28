@@ -23,6 +23,8 @@ export interface ServiceOptions {
   processLimit?: number | null;
   /** Read-only system, private /tmp and /dev, no new privileges, other processes hidden (Linux with bubblewrap). null removes it. */
   sandbox?: { writable?: string[]; hide?: string[] } | null;
+  /** With sandbox: services of this account whose state and logs the main program may read, and which it may restart, with createServiceControl. Turns the guard on. null removes it. */
+  control?: string[] | null;
   /** Such as 0077. null removes it. */
   umask?: string | null;
   /** Shell command run after every start. null removes it. */
@@ -54,6 +56,7 @@ const SETTING_KEYS = [
   'BGR_AFTER_START',
   'BGR_EVERY_S',
   'BGR_RUN_TIMEOUT_S',
+  'BGR_CONTROL',
 ];
 
 /** Settings that only a new start can apply. */
@@ -118,6 +121,15 @@ export function toServiceSettings(options: ServiceOptions): ServiceSettings {
     settings.BGR_READ_ONLY = options.sandbox ? 'true' : null;
     settings.BGR_WRITABLE = pathList('writable', options.sandbox?.writable);
     settings.BGR_HIDE = pathList('hide', options.sandbox?.hide);
+  }
+  if (options.control !== undefined) {
+    for (const name of options.control ?? [])
+      if (!name.trim() || name !== name.trim() || /[:/]/.test(name)) throw new Error(`control needs names of services: '${name}'`);
+    settings.BGR_CONTROL = [...new Set(options.control ?? [])].join(':') || null;
+    if (settings.BGR_CONTROL) {
+      if (guard === false) throw new Error('Control of approved services needs the guard');
+      guard = true;
+    }
   }
   if (options.umask !== undefined) {
     if (options.umask !== null && !/^[0-7]{3,4}$/.test(options.umask)) throw new Error('umask must look like 0077');

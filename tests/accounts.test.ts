@@ -112,6 +112,36 @@ rootTest('in isolation, too, only the program that ran out of memory ends, and t
   await one!.remove('boxed');
 });
 
+rootTest('within limits, an isolated service controls approved services of its own account only', async () => {
+  const accountHome = Bun.spawnSync(['getent', 'passwd', users[0]!]).stdout.toString().split(':')[5]!;
+  const app = await one!.start({ name: 'ctl-app', ...sleeper(4341), memoryLimitMb: 64 });
+  const other = await two!.start({ name: 'ctl-other', ...sleeper(4342) });
+  const script = `const { createServiceControl } = await import('${join(import.meta.dir, '../src/api.ts')}');
+    const c = createServiceControl();
+    const failed = (work) => work.then(() => 'allowed', (error) => error.message);
+    console.log(JSON.stringify({
+      names: (await c.list()).map((row) => row.name), pid: (await c.restart('ctl-app')).pid,
+      other: await failed(c.restart('ctl-other')), self: await failed(c.logs('ctl-secret')),
+    }));
+    setInterval(() => {}, 1000);`;
+  await one!.start({ name: 'ctl-secret', ...sleeper(4343) });
+  await one!.start({
+    name: 'ctl-panel', cwd: '/', argv: [process.execPath, '-e', script], control: ['ctl-app', 'ctl-other'],
+    memoryLimitMb: 300, swapLimitMb: 16, outOfMemoryEnds: 'program', processLimit: 200, umask: '0077',
+    sandbox: { writable: [accountHome], hide: [join(accountHome, '.bgr')] },
+  });
+  const line = await until('the answers of the isolated service', async () => (await one!.logs('ctl-panel')).stdout.trim());
+  const seen = JSON.parse(line);
+  expect(seen).toMatchObject({ names: ['ctl-app'] });
+  expect(seen.other).toContain('No process found');
+  expect(seen.self).toContain('not approved');
+  expect(seen.pid).not.toBe(app.pid);
+  expect(await one!.get('ctl-app')).toMatchObject({ pid: seen.pid, status: 'running', memoryLimitBy: 'linux' });
+  expect(await two!.get('ctl-other')).toMatchObject({ pid: other.pid, status: 'running' });
+  for (const name of ['ctl-panel', 'ctl-app', 'ctl-secret']) await one!.remove(name);
+  await two!.remove('ctl-other');
+});
+
 rootTest('a service of an ordinary account gives one command its own memory limit', async () => {
   const cli = `${process.execPath} ${import.meta.dir}/../src/index.ts`;
   const { pid } = await one!.start({

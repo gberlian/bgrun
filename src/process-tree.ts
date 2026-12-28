@@ -185,6 +185,17 @@ function pidsOfRun(table: ProcessTable, name: string, run: string | undefined): 
     .map(([pid]) => pid);
 }
 
+/** The first program in an isolation, which has PID 2 there. One in another isolation made inside it does not count. */
+export function isFirstInside(pid: number, sandbox: number): boolean {
+  const ids = (id: number) => (/^NSpid:(.*)$/m.exec(readFileSync(`/proc/${id}/status`, 'utf8'))?.[1] ?? '').trim().split(/[^0-9]+/);
+  try {
+    const [inner, outer] = [ids(pid), ids(sandbox)];
+    return inner.at(-1) === '2' && outer.at(-1) === '1' && inner.length === outer.length;
+  } catch {
+    return false; // It ended meanwhile.
+  }
+}
+
 /** The sandbox itself ends at once on TERM and takes the program with it, so only the program is asked. */
 export function sandboxPids(table: ProcessTable, root: number): Set<number> {
   if (process.platform !== 'linux') return new Set();

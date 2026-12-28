@@ -1,5 +1,7 @@
 import { realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
+import { callerReader, canTakeOver } from './caller';
+import { controlSocket } from './control';
 import { addHistoryEntry } from './db';
 import { getBgrHome, getDatabasePath } from './paths';
 import { spawnProcess } from './process-spawn';
@@ -31,6 +33,7 @@ export type LaunchCheck = { saved?: Record<string, string>; opens?: string[] };
 export function assertLaunchable(env: Record<string, string>, { saved = {}, opens = [] }: LaunchCheck = {}): void {
   assertLimits(env);
   if (env.BGR_RUN_TIMEOUT_S && !Bun.which('timeout')) throw new Error('A time limit per run needs the timeout command');
+  if (env.BGR_CONTROL && env.BGR_READ_ONLY !== 'true') throw new Error('Control of approved services (--control) is for an isolated service: add --read-only');
   if (env.BGR_READ_ONLY !== 'true') return;
   if (process.platform !== 'linux') throw new Error(`Isolation (--read-only) is not supported on ${systemName()}`);
   if (!Bun.which('bwrap')) throw new Error('Isolation (--read-only) needs bubblewrap (the bwrap command)');
@@ -42,6 +45,18 @@ export function assertLaunchable(env: Record<string, string>, { saved = {}, open
     if (!known.includes(path) && kindOf(path) === 'missing') throw new Error(`Cannot hide '${path}': it does not exist`);
   }
   assertOutOfReach([getDatabasePath(), ...opens], env);
+  if (env.BGR_CONTROL) assertControl(env);
+}
+
+/** The guard answers, and only to the one program it can recognise. */
+function assertControl(env: Record<string, string>): void {
+  if (!env.BGR_PROCESS_NAME) throw new Error('A job cannot control services (--control)');
+  if (env.BGR_KEEP_ALIVE !== 'true') throw new Error('Control of approved services (--control) needs the guard');
+  if (env.BGR_EVERY_S) throw new Error('Control of approved services (--control) cannot be combined with --every');
+  const path = controlSocket(env.BGR_PROCESS_NAME);
+  if (Buffer.byteLength(path) > 107) throw new Error(`Control of approved services (--control) needs a shorter bgrun home: Linux allows 107 characters for '${path}'`);
+  if (canTakeOver()) throw new Error('Control of approved services (--control) needs kernel.yama.ptrace_scope=1 or higher: otherwise any command of the service could act as its main program');
+  callerReader();
 }
 
 /** What bgrun opens before it isolates the service must not be the service's to change. */
@@ -77,6 +92,11 @@ function sandboxArgv(env: Record<string, string>, folder: string): string[] {
     const kind = kindOf(path);
     if (kind === 'folder') mounts.set(path, ['--tmpfs', path]);
     if (kind === 'file') mounts.set(path, ['--ro-bind', '/dev/null', path]);
+  }
+  if (env.BGR_CONTROL) {
+    // The folder and not the socket in it: a new guard makes a new socket.
+    const control = dirname(controlSocket(env.BGR_PROCESS_NAME!));
+    mounts.set(control, ['--ro-bind', control, control]);
   }
   const cover = coverOf(directory, [...writable, ...mounts.keys()]);
   if (cover && !writable.includes(cover)) mounts.set(directory, ['--ro-bind', directory, directory]);

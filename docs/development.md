@@ -12,6 +12,7 @@
 | Stop | `src/commands/cleanup.ts`, `src/process-tree.ts` |
 | Limits | `src/service-group.ts`, `src/memory-order.ts` |
 | One-time jobs | `src/job.ts` |
+| Approved services of an isolated one | `src/control.ts` (inside), `src/control-server.ts`, `src/caller.ts` (guard) |
 | Proof that a PID is the service | `src/platform.ts`, `src/process-identity.ts`, `src/service-owner.ts` |
 | Take over and release | `src/adoption.ts` |
 | Guard and boot | `src/guard-service.ts`, `src/guard-policy.ts`, `src/boot.ts` |

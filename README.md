@@ -597,7 +597,7 @@ await b.list({ group: "project-1" });                            // only that gr
 await b.stop("api");                                           // ends the whole process tree
 ```
 
-`start`, `ensure` and `restart` also take `guard`, `memoryLimitMb`, `swapLimitMb`, `outOfMemoryEnds`, `cpuLimit`, `processLimit`, `sandbox: { writable, hide }`, `umask`, `afterStart`, `everySeconds`, `runTimeoutSeconds`, `stopTimeoutMs` (default 10 000) and `envFile`. They are kept across restarts.
+`start`, `ensure` and `restart` also take `guard`, `memoryLimitMb`, `swapLimitMb`, `outOfMemoryEnds`, `cpuLimit`, `processLimit`, `sandbox: { writable, hide }`, `control`, `umask`, `afterStart`, `everySeconds`, `runTimeoutSeconds`, `stopTimeoutMs` (default 10 000) and `envFile`. They are kept across restarts.
 
 A start that dies right away throws an error with the exit code and the last stderr lines. Output and error logs are appended and kept across restarts.
 
@@ -836,10 +836,11 @@ bgrun --user shop --name shop --directory /opt/shop --command "bun server.ts" --
 | `--process-limit 512` | `processLimit: 512` | Processes and threads at once | as `--memory-limit` |
 | `--read-only` | `sandbox: {}` | Read-only system, private `/tmp`, `/var/tmp` and `/dev`, other processes hidden, no new privileges | Linux with bubblewrap (`bwrap`), an account other than root |
 | `--writable <path>`, `--hide <path>` | `sandbox: { writable: [], hide: [] }` | Exceptions to `--read-only`, which they turn on; repeatable. The most specific path wins. The bgrun home is always hidden. Logs, `--env-file` and the config file must lie outside the writable folders; `--no-config` skips the config file | as `--read-only` |
+| `--control <service>` | `control: ["shop"]` | With `--read-only`: [approved services](#approved-services-for-an-isolated-service) it may list, restart and read the logs of; repeatable. Turns the guard on | as `--read-only`, and `kernel.yama.ptrace_scope` 1 or higher |
 | `--umask 0077` | `umask: "0077"` | Permissions of new files | |
 | `--after-start <cmd>` | `afterStart` | Shell command after every start, with the same isolation, for at most 60 seconds. A failure goes to `--history` | |
 
-bgrun refuses to start a service when it cannot apply one of these. On macOS it refuses the limits, `--read-only`, `--writable` and `--hide`; `--umask` and `--after-start` work.
+bgrun refuses to start a service when it cannot apply one of these. On macOS it refuses the limits, `--read-only`, `--writable`, `--hide` and `--control`; `--umask` and `--after-start` work.
 
 To remove a saved option, pass `null` for its SDK field to `restart`.
 
@@ -856,6 +857,30 @@ const { exitCode, outOfMemory } = await b.job({ argv: ["bun", "test"], cwd, memo
 The command then counts against its own limit and not against the service's. This does not work inside `--read-only`, where bgrun refuses the job.
 
 At the process limit Linux refuses new processes and the service runs on; the guard records it in `--history`. Without `--read-only`, a hostile service could lift its own limits, because they belong to its account.
+
+### Approved services for an isolated service
+
+An isolated service sees neither the bgrun home nor other processes. `--control` lets its main program handle named services of the same account:
+
+```bash
+bgrun --user shop --name panel --directory /opt/panel --read-only --writable /var/lib/panel \
+  --control shop --control mail -- bun server.ts
+```
+
+```typescript
+import { createServiceControl } from "bgrun"; // inside panel
+
+const services = createServiceControl();
+await services.list();                       // name, group, status, pid, ports, startedAt, cwd, guarded, warnings
+await services.get("shop");                  // null when it is not approved or does not exist
+await services.logs("shop", { lines: 200 }); // at most the last 1000 lines; also times and since
+await services.restart("shop");              // also starts a stopped service
+```
+
+- Nothing else is possible: no stop, no other command, no change of settings. A restart uses what bgrun saved for the service and is recorded in its `--history` as `restart_requested`.
+- Only the program bgrun starts may ask. What it starts itself is refused, so a start script must end in `exec`.
+- To change the approved services while it runs, call `ensure({ name: "panel", control: [...] })`. The first approval needs a restart.
+- An approved service runs with its own isolation, or with none. If the isolated service can write that service's code or `.config.toml`, a restart runs what it wrote.
 
 ---
 
@@ -1031,6 +1056,7 @@ All state lives in `~/.bgr/`. To reset everything, delete this directory.
 | `--out-of-memory-ends <what>` | [What ends](#limits-and-isolation) at the memory limit: `service` or `program` | `service` |
 | `--cpu-limit <cores>` / `--process-limit <n>` | Limits enforced by Linux | - |
 | `--read-only`, `--writable <path>`, `--hide <path>` | [Isolation](#limits-and-isolation) | - |
+| `--control <service>` | [Approved service](#approved-services-for-an-isolated-service) of an isolated one | - |
 | `--umask <mask>` | Permissions of new files | - |
 | `--after-start <cmd>` | Shell command after every start | - |
 | `--every <s>` / `--run-timeout <s>` | [Repeat](#jobs) a command; limit each run | - |

@@ -64,6 +64,16 @@ What a guarded service inherits:
 
 ![[../src/launch.ts#runAfterStart]]
 
+## Approved services for an isolated service
+
+![[../src/launch.ts#assertControl]]
+
+![[../src/control.ts#createServiceControl]]
+
+![[../src/control.ts#ServiceControl]]
+
+![[../src/control.ts#ControlledService]]
+
 ![[../src/service-group.ts#createServiceGroup]]
 
 ![[../src/service-group.ts#applyLimits]]

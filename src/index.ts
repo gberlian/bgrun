@@ -207,6 +207,7 @@ async function showHelp() {
       --read-only            Read-only system, private /tmp, no new privileges (Linux with bubblewrap, not for root)
       --writable <path>      With --read-only: a folder it may write to (repeatable)
       --hide <path>          With --read-only: a file or folder it cannot see (repeatable)
+      --control <service>    With --read-only: a service it may list, restart and read the logs of (repeatable)
       --umask <mask>         Such as 0077
       --after-start <cmd>    Shell command to run after every start
       --every <seconds>      Run the command again this long after it ended
@@ -341,6 +342,7 @@ const cliArgOptions = {
   "read-only": { type: "boolean" as const },
   writable: { type: "string" as const, multiple: true as const },
   hide: { type: "string" as const, multiple: true as const },
+  control: { type: "string" as const, multiple: true as const },
   umask: { type: "string" as const },
   "after-start": { type: "string" as const },
   every: { type: "string" as const },
@@ -412,6 +414,7 @@ function serviceOptions(values: Record<string, unknown>): ServiceOptions {
     stopTimeoutMs: seconds === undefined ? undefined : seconds * 1000,
     envFile: text("env-file"),
     sandbox: values["read-only"] || writable || hide ? { writable, hide } : undefined,
+    control: values.control as string[] | undefined,
     umask: text("umask"),
     afterStart: text("after-start"),
     everySeconds: number("every"),

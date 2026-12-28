@@ -46,6 +46,8 @@ import {
 
 export type { AdoptOptions, ProcessProof } from "./adoption";
 export type { JobOptions, JobResult } from "./job";
+export { createServiceControl } from "./control";
+export type { ControlledService, ServiceControl } from "./control";
 
 /** With host or user, every call runs on that machine or as that user. */
 export interface BgrunOptions extends BgrunRuntimeOptions, RemoteOptions {}
@@ -130,6 +132,8 @@ export interface ManagedProcess {
   cpuLimit: number | null;
   processLimit: number | null;
   sandbox: { writable: string[]; hide: string[] } | null;
+  /** Services its main program may list, restart and read the logs of. */
+  control: string[];
   umask: string | null;
   afterStart: string | null;
   everySeconds: number | null;
@@ -261,6 +265,7 @@ class BgrunClient implements Bgrun {
         sandbox: env.BGR_READ_ONLY === "true"
           ? { writable: env.BGR_WRITABLE?.split(":") ?? [], hide: env.BGR_HIDE?.split(":") ?? [] }
           : null,
+        control: env.BGR_CONTROL?.split(":") ?? [],
         umask: env.BGR_UMASK || null,
         afterStart: env.BGR_AFTER_START || null,
         everySeconds: Number(env.BGR_EVERY_S) || null,
@@ -309,7 +314,9 @@ class BgrunClient implements Bgrun {
         const serviceGroup = serviceGroupOf(existing.pid);
         const newLimit = changed.some((key) => ["BGR_MEMORY_LIMIT_MB", "BGR_SWAP_LIMIT_MB", "BGR_OUT_OF_MEMORY_ENDS", "BGR_CPU_LIMIT", "BGR_PROCESS_LIMIT"].includes(key));
         // Limits change on the running service when it has its own group.
-        if (!changed.some((key) => LAUNCH_KEYS.includes(key)) && !(newLimit && !serviceGroup)) {
+        // Its connection is made at the start; after that the approved services can change while it runs.
+        const needsStart = (key: string) => LAUNCH_KEYS.includes(key) || (key === "BGR_CONTROL" && !env[key]);
+        if (!changed.some(needsStart) && !(newLimit && !serviceGroup)) {
           const next = applySettings(env, settings);
           if (changed.length && serviceGroup) applyLimits(serviceGroup, next);
           if (changed.length) updateProcessEnv(options.name, stringifyEnvString(next));

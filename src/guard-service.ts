@@ -23,6 +23,7 @@ import { cleanEnvironment } from './service-settings';
 import { getWatchedProcessName, isInternalProcessName, parseEnvString } from './utils';
 import { stopProcessWatcher } from './watcher';
 import { isBootInstalled } from './boot';
+import { serveControls } from './control-server';
 import { enterArgv } from './launch';
 import { orderPrograms, type SeenProgram } from './memory-order';
 import { groupMembers, groupOfRun, isMemoryEnforced, outOfMemoryKills, processLimitHits, sweepGroups, usableGroup } from './service-group';
@@ -268,6 +269,7 @@ export async function runGuard(): Promise<void> {
             .finally(() => busy.delete(proc.name));
         }
 
+        serveControls(services);
         const own = { name: GUARD_PROCESS_NAME, stdout_path: join(getBgrHome(), 'guard-out.txt'), stderr_path: join(getBgrHome(), 'guard-err.txt') };
         for (const { stdout_path, stderr_path } of [...services, own])
           for (const path of new Set([stdout_path, stderr_path])) noteLogGrowth(path, !watching);

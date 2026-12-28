@@ -37,6 +37,8 @@ export {
   stop,
 } from "./sdk";
 
+export { createServiceControl } from "./control";
+export type { ControlledService, ServiceControl } from "./control";
 export type { BootStatus } from "./boot";
 export type { ServiceOptions } from "./service-settings";
 export { ensureGuard, getGuardStatus, stopGuard } from "./guard-service";

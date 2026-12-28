@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
-import { sandboxPids, type ProcessTable } from './process-tree';
+import { isFirstInside, sandboxPids, type ProcessTable } from './process-tree';
 import { groupMembers } from './service-group';
 
 // Linux ends the program with the most memory first, where every 10 points count as 1% more of the limit, or of the
@@ -29,11 +29,7 @@ function mainPids(table: ProcessTable, root: number): Set<number> {
   const main = sandboxPids(table, root);
   if (!main.size) return new Set([root]);
   const inside = [...table.values()].filter((row) => main.has(row.ppid) && !main.has(row.pid));
-  for (const { pid } of inside) {
-    try {
-      if (/^NSpid:.*[ \t]2$/m.test(readFileSync(`/proc/${pid}/status`, 'utf8'))) main.add(pid);
-    } catch {}
-  }
+  for (const { pid, ppid } of inside) if (isFirstInside(pid, ppid)) main.add(pid);
   return main;
 }
 

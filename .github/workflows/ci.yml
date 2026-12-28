@@ -56,3 +56,10 @@ jobs:
           test "${PIPESTATUS[0]}" = 0
           grep -qE '^ *0 fail' "$RUNNER_TEMP/limits.log"
           ! grep -qE '^ *[1-9][0-9]* skip' "$RUNNER_TEMP/limits.log"
+
+      - name: Run the tests of approved services in isolation as an ordinary account
+        run: |
+          bun test tests/control.test.ts 2>&1 | tee "$RUNNER_TEMP/control.log"
+          test "${PIPESTATUS[0]}" = 0
+          grep -qE '^ *0 fail' "$RUNNER_TEMP/control.log"
+          ! grep -qE '^ *[1-9][0-9]* skip' "$RUNNER_TEMP/control.log"
